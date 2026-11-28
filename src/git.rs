@@ -299,7 +299,13 @@ impl GitKb {
     fn status(&self) -> Result<Vec<GitStatusEntry>, PidgesError> {
         let output = self.run_checked(
             "git status failed",
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ],
         )?;
         Ok(parse_status(&output.stdout))
     }
@@ -442,6 +448,9 @@ impl GitKb {
                 }
             }
         }
+        if existing.is_empty() && missing.is_empty() {
+            return Ok(Vec::new());
+        }
 
         if !existing.is_empty() {
             let mut add = self.command();
@@ -468,8 +477,6 @@ impl GitKb {
                         &output,
                     ));
                 }
-            } else if !self.has_staged_change(path)? {
-                continue;
             }
         }
 
@@ -479,21 +486,6 @@ impl GitKb {
     fn path_in_index(&self, path: &str) -> Result<bool, PidgesError> {
         let output = self.run(&["ls-files", "--error-unmatch", "--", path])?;
         Ok(output.status.success())
-    }
-
-    fn has_staged_change(&self, path: &str) -> Result<bool, PidgesError> {
-        let status = self
-            .command()
-            .args(["diff", "--cached", "--quiet", "--", path])
-            .status()
-            .map_err(|error| PidgesError::git(format!("cannot run git diff: {error}")))?;
-        match status.code() {
-            Some(0) => Ok(false),
-            Some(1) => Ok(true),
-            _ => Err(PidgesError::git(
-                "git diff --cached failed while checking the mutation",
-            )),
-        }
     }
 
     fn staged_paths(
@@ -646,9 +638,6 @@ fn parse_status(bytes: &[u8]) -> Vec<GitStatusEntry> {
                     | (b'U', b'U')
             ),
         });
-        if matches!(x, b'R' | b'C') {
-            index += 1;
-        }
     }
     entries
 }
@@ -757,4 +746,49 @@ fn collect_valid_md_paths(worktree: &Path) -> Result<Vec<String>, PidgesError> {
     }
     paths.sort();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_content_does_not_create_an_empty_commit() {
+        let available = Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !available {
+            return;
+        }
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("store");
+        let kb = store.join("kb");
+        fs::create_dir_all(kb.join("java")).unwrap();
+        let git = GitKb::open(&store).unwrap();
+        let path = kb.join("java").join("one.md");
+        fs::write(&path, "content").unwrap();
+
+        let paths = vec!["java/one.md".to_string()];
+        git.commit_paths("pidges: first", &paths, None).unwrap();
+        let before = commit_count(&kb);
+        git.commit_paths("pidges: second", &paths, None).unwrap();
+        assert_eq!(commit_count(&kb), before);
+    }
+
+    fn commit_count(kb: &Path) -> usize {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(kb)
+            .args(["rev-list", "--all", "--count"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap()
+    }
 }

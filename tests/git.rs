@@ -67,6 +67,30 @@ fn run_server_once(store: &Path) -> std::process::Output {
         .expect("failed to run pidges")
 }
 
+#[cfg(unix)]
+fn make_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn make_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return Ok(());
+    }
+    let status = Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("mklink /J failed"))
+    }
+}
+
 #[test]
 fn git_init_put_and_delete_history() {
     if skip_if_no_git() {
@@ -497,6 +521,46 @@ fn concurrent_git_replace_get_delete_races() {
             .trim()
             .is_empty(),
         "worktree should be clean after Git race"
+    );
+}
+
+#[test]
+fn recovery_skips_symlinks_and_unrelated_staged_files() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (dir, store) = temp_store();
+    let mut server = Server::start_git(&store);
+    let kb = store.join("kb");
+    server.call("put", put_args("first", "First"));
+
+    fs::write(kb.join("unrelated.txt"), "unrelated").unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&kb)
+        .args(["add", "--", "unrelated.txt"])
+        .status()
+        .unwrap()
+        .success());
+
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let link = kb.join("java").join("symlink.md");
+    if make_dir_symlink(&outside, &link).is_err() {
+        return;
+    }
+
+    server.call("put", put_args("second", "Second"));
+    let log = git(&kb, &["log", "--format=%s"]);
+    assert!(!log.contains("recover uncommitted"));
+    let committed_paths = git(&kb, &["log", "--all", "--name-only", "--format="]);
+    assert!(!committed_paths.contains("unrelated.txt"));
+    assert!(!committed_paths.contains("symlink.md"));
+    assert!(committed_paths.contains("java/second.md"));
+    let status = git(&kb, &["status", "--porcelain"]);
+    assert!(
+        status.contains("unrelated.txt"),
+        "unrelated staged file should remain staged: {status}"
     );
 }
 
