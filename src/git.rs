@@ -240,6 +240,18 @@ impl GitKb {
     /// Read-only check for interrupted Git states that must be repaired before
     /// any mutation. Called at startup and under the KB lock before writes.
     pub fn check_fatal(&self) -> Result<(), PidgesError> {
+        self.check_fatal_files()?;
+        let status = self.status()?;
+        if status.iter().any(|entry| entry.unmerged) {
+            return Err(PidgesError::git(
+                "unmerged Git entries exist; repair the repository before mutating knowledge",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Cheap, process-free fatal-state check for merge, rebase and lock markers.
+    pub fn check_fatal_files(&self) -> Result<(), PidgesError> {
         for state in [
             "index.lock",
             "MERGE_HEAD",
@@ -281,34 +293,31 @@ impl GitKb {
                 }
             }
         }
+        Ok(())
+    }
 
-        let unmerged = self.run_checked(
-            "git ls-files --unmerged failed",
-            &["ls-files", "--unmerged"],
+    fn status(&self) -> Result<Vec<GitStatusEntry>, PidgesError> {
+        let output = self.run_checked(
+            "git status failed",
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
-        if !unmerged.stdout.is_empty() {
+        Ok(parse_status(&output.stdout))
+    }
+
+    pub fn recover_dirty_entries(&self, exclude: Option<&str>) -> Result<(), PidgesError> {
+        let status = self.status()?;
+        if status.iter().any(|entry| entry.unmerged) {
             return Err(PidgesError::git(
                 "unmerged Git entries exist; repair the repository before mutating knowledge",
             ));
         }
-        Ok(())
-    }
-
-    pub fn recover_dirty_entries(&self, exclude: Option<&str>) -> Result<(), PidgesError> {
         let mut changed = BTreeSet::new();
-        for args in [
-            &["diff", "--name-only", "-z", "--"][..],
-            &["diff", "--cached", "--name-only", "-z", "--"][..],
-            &["ls-files", "--others", "--exclude-standard", "-z", "--"][..],
-        ] {
-            let output = self.run_checked("git could not list pending changes", args)?;
-            for path in parse_nul_paths(&output.stdout) {
-                if Some(path.as_str()) == exclude {
-                    continue;
-                }
-                if is_valid_kb_relative_path(&path) {
-                    changed.insert(path);
-                }
+        for entry in status {
+            if Some(entry.path.as_str()) == exclude {
+                continue;
+            }
+            if is_valid_kb_relative_path(&entry.path) {
+                changed.insert(entry.path);
             }
         }
         if changed.is_empty() {
@@ -601,6 +610,47 @@ fn parse_nul_paths(bytes: &[u8]) -> Vec<String> {
         .filter(|path| !path.is_empty())
         .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
         .collect()
+}
+
+struct GitStatusEntry {
+    path: String,
+    unmerged: bool,
+}
+
+fn parse_status(bytes: &[u8]) -> Vec<GitStatusEntry> {
+    let fields: Vec<&[u8]> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let mut entries = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let record = fields[index];
+        index += 1;
+        if record.len() < 4 {
+            continue;
+        }
+        let x = record[0];
+        let y = record[1];
+        let path = String::from_utf8_lossy(&record[3..]).to_string();
+        entries.push(GitStatusEntry {
+            path,
+            unmerged: matches!(
+                (x, y),
+                (b'D', b'D')
+                    | (b'A', b'U')
+                    | (b'U', b'D')
+                    | (b'U', b'A')
+                    | (b'D', b'U')
+                    | (b'A', b'A')
+                    | (b'U', b'U')
+            ),
+        });
+        if matches!(x, b'R' | b'C') {
+            index += 1;
+        }
+    }
+    entries
 }
 
 fn is_valid_kb_relative_path(path: &str) -> bool {

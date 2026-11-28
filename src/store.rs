@@ -554,7 +554,7 @@ impl Store {
 
         let _lock = self.kb_lock()?;
         if let Some(git) = &self.git {
-            git.check_fatal()?;
+            git.check_fatal_files()?;
         }
         let directory = self.ensure_dir(&["kb", &destination])?;
         let target = match Self::locate_kb_file(&directory, &request.key)? {
@@ -657,7 +657,7 @@ impl Store {
             names::Reference::Knowledge { name, key } => {
                 let _lock = self.kb_lock()?;
                 if let Some(git) = &self.git {
-                    git.check_fatal()?;
+                    git.check_fatal_files()?;
                 }
                 let Some(directory) = self.existing_dir(&["kb", &name])? else {
                     return Ok(DeleteResult { deleted: false });
