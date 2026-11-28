@@ -242,7 +242,7 @@ Tool execution failures are returned as MCP tool results with `isError: true` an
 ```
 
 Codes: `invalid_argument`, `invalid_path`, `invalid_name`, `invalid_ttl`, `invalid_data`, `too_large`,
-`stale_revision`, `storage_error`, `yaml_error`, `internal_error`.
+`stale_revision`, `storage_error`, `git_error`, `yaml_error`, `internal_error`.
 
 Protocol-level problems (unknown tool, malformed `tools/call` params) use JSON-RPC errors; malformed
 JSON uses `-32700`, invalid requests `-32600`, and calls before `initialize` use `-32002`.
@@ -300,7 +300,8 @@ disable history.
   `pidges: import existing knowledge base` commit. An unborn HEAD is valid.
 - Fatal interrupted states (`index.lock`, `MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`,
   rebase-merge/rebase-apply directories, or unmerged entries) produce `git_error` and abort KB
-  mutations before the filesystem is changed.
+  mutations before the filesystem is changed. Startup also fails with a clear error when one is
+  present.
 - Ordinary uncommitted changes to valid KB entry paths left by a failed commit or a `--no-git` client
   are committed as `pidges: recover uncommitted knowledge changes` before the next mutation, so a new
   mutation never shares a commit with stale changes. If recovery fails, the mutation aborts before
@@ -321,7 +322,8 @@ disable history.
    succeed.
 6. Commit with `--no-verify`, `--cleanup=verbatim`, and the message on stdin. `put` uses
    `pidges: put kb/<name>/<key> by <sent_by>: <subject>` with `<sent_by>` as author; delete and
-   recovery commits use `pidges <pidges@local>`. Newlines in the subject are collapsed to spaces.
+   recovery commits use `pidges <pidges@pidges.local>`. Newlines in the subject are collapsed to
+   spaces.
 7. Report success only after the commit succeeds.
 
 If the post-mutation commit fails, the tool returns `isError: true` with code `git_error`, including

@@ -554,7 +554,7 @@ impl Store {
 
         let _lock = self.kb_lock()?;
         if let Some(git) = &self.git {
-            git.preflight()?;
+            git.check_fatal()?;
         }
         let directory = self.ensure_dir(&["kb", &destination])?;
         let target = match Self::locate_kb_file(&directory, &request.key)? {
@@ -599,6 +599,9 @@ impl Store {
         });
         limits::validate_rendered_document(&content)?;
         let revision = sha256_hex(content.as_bytes());
+        if let Some(git) = &self.git {
+            git.recover_dirty_entries(None)?;
+        }
         self.replace_file(&directory, &target, content.as_bytes())?;
         let relative_path = format!("{destination}/{}.md", request.key);
         if let Some(git) = &self.git {
@@ -654,7 +657,7 @@ impl Store {
             names::Reference::Knowledge { name, key } => {
                 let _lock = self.kb_lock()?;
                 if let Some(git) = &self.git {
-                    git.preflight()?;
+                    git.check_fatal()?;
                 }
                 let Some(directory) = self.existing_dir(&["kb", &name])? else {
                     return Ok(DeleteResult { deleted: false });
@@ -673,10 +676,13 @@ impl Store {
                         None => return Ok(DeleteResult { deleted: false }),
                     }
                 }
+                let relative_path = format!("{name}/{key}.md");
+                if let Some(git) = &self.git {
+                    git.recover_dirty_entries(Some(&relative_path))?;
+                }
                 let deleted = remove_if_exists(&target)?;
                 if deleted {
                     if let Some(git) = &self.git {
-                        let relative_path = format!("{name}/{key}.md");
                         git.commit_delete(&relative_path).map_err(|error| {
                             PidgesError::git(format!(
                                 "knowledge entry was deleted, but the Git commit failed: {}",

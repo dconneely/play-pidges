@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::Server;
+use common::{error_code, payload, Server};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -48,15 +48,6 @@ fn git(kb: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
-fn git_status(kb: &Path, args: &[&str]) -> std::process::ExitStatus {
-    Command::new("git")
-        .arg("-C")
-        .arg(kb)
-        .args(args)
-        .status()
-        .expect("failed to run git in test")
-}
-
 fn put_args(key: &str, subject: &str) -> Value {
     json!({
         "path": "kb/java",
@@ -66,6 +57,14 @@ fn put_args(key: &str, subject: &str) -> Value {
         "body": "Body for the entry.",
         "data": {"key": key}
     })
+}
+
+fn run_server_once(store: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pidges"))
+        .arg("--store")
+        .arg(store)
+        .output()
+        .expect("failed to run pidges")
 }
 
 #[test]
@@ -80,7 +79,7 @@ fn git_init_put_and_delete_history() {
 
     let created = server.call("put", put_args("rules", "Rules"));
     let log = git(&kb, &["log", "--format=%s"]);
-    assert!(log.contains("pidges: put kb/java/rules.md by claude-code: Rules"));
+    assert!(log.contains("pidges: put kb/java/rules by claude-code: Rules"));
     assert_eq!(
         git(&kb, &["log", "-1", "--format=%an"]).trim(),
         "claude-code"
@@ -91,7 +90,7 @@ fn git_init_put_and_delete_history() {
     let deleted = server.call("delete", json!({ "ref": created["ref"] }));
     assert_eq!(deleted["deleted"], true);
     let log = git(&kb, &["log", "--format=%s", "-2"]);
-    assert!(log.contains("pidges: delete kb/java/rules.md"));
+    assert!(log.contains("pidges: delete kb/java/rules"));
     assert!(!kb.join("java").join("rules.md").exists());
 }
 
@@ -159,12 +158,12 @@ fn fatal_git_state_blocks_mutation() {
             "body": "This must not be written."
         }),
     );
-    assert_eq!(common::error_code(&error), "git_error");
+    assert_eq!(error_code(&error), "git_error");
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
     fs::remove_file(kb.join(".git").join("index.lock")).unwrap();
     server.call("put", put_args("protected", "Recovered"));
-    assert!(git(&kb, &["log", "--format=%s"]).contains("pidges: put kb/java/protected.md"));
+    assert!(git(&kb, &["log", "--format=%s"]).contains("pidges: put kb/java/protected"));
 }
 
 #[test]
@@ -281,7 +280,11 @@ fn deletes_untracked_entries_without_git_error() {
     let deleted = git_server.call("delete", json!({ "ref": created["ref"] }));
     assert_eq!(deleted["deleted"], true);
     assert!(!store.join("kb").join("java").join("untracked.md").exists());
-    assert!(!git(&store.join("kb"), &["ls-files"]).contains("untracked.md"));
+    assert_eq!(git(&store.join("kb"), &["ls-files"]).trim(), "");
+    assert_eq!(
+        git(&store.join("kb"), &["rev-list", "--all", "--count"]).trim(),
+        "0"
+    );
 }
 
 #[test]
@@ -300,6 +303,201 @@ fn missing_git_fails_with_clear_message() {
         assert!(stderr.contains("Git"), "stderr: {stderr}");
         assert!(stderr.contains("--no-git"), "stderr: {stderr}");
     }
+}
+
+#[test]
+fn startup_rejects_git_pointer_file() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    fs::create_dir_all(store.join("kb")).unwrap();
+    fs::write(store.join("kb").join(".git"), "gitdir: elsewhere").unwrap();
+    let output = run_server_once(&store);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("must be a real directory"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn startup_rejects_fatal_git_state() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    {
+        let mut server = Server::start_git(&store);
+        server.call("put", put_args("seed", "Seed"));
+    }
+    fs::write(store.join("kb").join(".git").join("MERGE_HEAD"), "0").unwrap();
+    let output = run_server_once(&store);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("interrupted Git state"), "stderr: {stderr}");
+}
+
+#[test]
+fn multiline_subject_is_collapsed_in_commit_message() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    let mut server = Server::start_git(&store);
+    server.call(
+        "put",
+        json!({
+            "path": "kb/java",
+            "key": "multiline",
+            "sent_by": "claude-code",
+            "subject": "# Heading\nsecond line",
+            "body": "Body"
+        }),
+    );
+    let subject = git(&store.join("kb"), &["log", "-1", "--format=%s"]);
+    assert_eq!(
+        subject.trim(),
+        "pidges: put kb/java/multiline by claude-code: # Heading second line"
+    );
+}
+
+#[test]
+fn ignores_inherited_git_config_and_identity() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (dir, store) = temp_store();
+    let config = dir.path().join("gitconfig");
+    fs::write(
+        &config,
+        "[user]\n\tname = wrong-name\n[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = no-such-gpg-program\n",
+    )
+    .unwrap();
+    let mut server = Server::spawn_git_with_env(
+        &store,
+        &[
+            ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
+            ("GIT_AUTHOR_NAME", "wrong-name"),
+        ],
+    );
+    server.initialize("2025-06-18");
+    server.notify("notifications/initialized", json!({}));
+    server.call("put", put_args("isolated-config", "Isolated config"));
+    let kb = store.join("kb");
+    assert_eq!(
+        git(&kb, &["log", "-1", "--format=%an"]).trim(),
+        "claude-code"
+    );
+    assert!(git(&kb, &["log", "-1", "--format=%s"]).contains("Isolated config"));
+}
+
+#[test]
+fn stale_revision_does_not_run_git_recovery() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    let mut server = Server::start_git(&store);
+    let kb = store.join("kb");
+    server.call("put", put_args("first", "First"));
+    let path = kb.join("java").join("first.md");
+    let mut content = fs::read_to_string(&path).unwrap();
+    content = content.replace("Body for the entry.", "Edited outside pidges.");
+    fs::write(&path, content).unwrap();
+    let count_before: usize = git(&kb, &["rev-list", "--all", "--count"])
+        .trim()
+        .parse()
+        .unwrap();
+
+    let stale = server.call_error(
+        "put",
+        json!({
+            "path": "kb/java",
+            "key": "second",
+            "sent_by": "claude-code",
+            "subject": "Second",
+            "expected_revision": "0".repeat(64)
+        }),
+    );
+    assert_eq!(error_code(&stale), "stale_revision");
+    let count_after: usize = git(&kb, &["rev-list", "--all", "--count"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(count_after, count_before, "stale put created a Git commit");
+
+    server.call("put", put_args("second", "Second"));
+    assert!(
+        git(&kb, &["log", "--format=%s"]).contains("pidges: recover uncommitted knowledge changes")
+    );
+}
+
+#[test]
+fn concurrent_git_replace_get_delete_races() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    {
+        let mut setup = Server::start_git(&store);
+        setup.call("put", put_args("state", "State"));
+    }
+    let reference = "kb/java/state";
+    let mut handles = Vec::new();
+    for worker in 0..3 {
+        let store = store.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut server = Server::start_git(&store);
+            for round in 0..2 {
+                match worker {
+                    0 => {
+                        let current = payload(&server.call_raw("get", json!({ "ref": reference })));
+                        let mut arguments = json!({
+                            "path": "kb/java",
+                            "key": "state",
+                            "sent_by": "writer",
+                            "subject": format!("Round {round}"),
+                            "body": format!("Body {round}")
+                        });
+                        if let Some(revision) = current
+                            .get("revision")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        {
+                            arguments["expected_revision"] = json!(revision);
+                        }
+                        let result = server.call_raw("put", arguments);
+                        if result["isError"] == true {
+                            assert_eq!(error_code(&payload(&result)), "stale_revision");
+                        }
+                    }
+                    1 => {
+                        let result = server.call_raw("get", json!({ "ref": reference }));
+                        assert_eq!(result["isError"], false);
+                    }
+                    2 => {
+                        let result = server.call_raw("delete", json!({ "ref": reference }));
+                        assert_eq!(result["isError"], false);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("Git race worker panicked");
+    }
+    let mut server = Server::start_git(&store);
+    let result = server.call_raw("get", json!({ "ref": reference }));
+    assert_eq!(result["isError"], false);
+    assert!(
+        git(&store.join("kb"), &["status", "--porcelain"])
+            .trim()
+            .is_empty(),
+        "worktree should be clean after Git race"
+    );
 }
 
 #[test]
@@ -337,9 +535,8 @@ fn concurrent_git_puts_commit_and_preserve_all_entries() {
         .parse()
         .unwrap();
     assert!(count >= 5, "expected at least 5 commits, got {count}");
-    assert_eq!(
-        git_status(&kb, &["status", "--porcelain"]).code(),
-        Some(0),
+    assert!(
+        git(&kb, &["status", "--porcelain"]).trim().is_empty(),
         "worktree should be clean after all commits"
     );
 }

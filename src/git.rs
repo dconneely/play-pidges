@@ -99,6 +99,7 @@ impl GitKb {
         };
         git.write_excludes()?;
         git.verify_top_level()?;
+        git.check_fatal()?;
         git.import_if_needed()?;
         Ok(git)
     }
@@ -175,7 +176,33 @@ impl GitKb {
         }
 
         let path = info.join("exclude");
-        let mut content = fs::read_to_string(&path).unwrap_or_default();
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if is_link_like(&metadata) || !metadata.is_file() {
+                    return Err(PidgesError::git(format!(
+                        "{} must be a regular file",
+                        path.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(PidgesError::git(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )))
+            }
+        }
+        let mut content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(PidgesError::git(format!(
+                    "cannot read {}: {error}",
+                    path.display()
+                )))
+            }
+        };
         if !content.lines().any(|line| line.trim() == ".pidges-*.tmp") {
             if !content.is_empty() && !content.ends_with('\n') {
                 content.push('\n');
@@ -210,9 +237,9 @@ impl GitKb {
         self.commit_paths("pidges: import existing knowledge base", &paths, None)
     }
 
-    /// Called under the KB lock before a mutation. Fatal interrupted states abort
-    /// the mutation; ordinary dirty KB entries are committed first.
-    pub fn preflight(&self) -> Result<(), PidgesError> {
+    /// Read-only check for interrupted Git states that must be repaired before
+    /// any mutation. Called at startup and under the KB lock before writes.
+    pub fn check_fatal(&self) -> Result<(), PidgesError> {
         for state in [
             "index.lock",
             "MERGE_HEAD",
@@ -220,20 +247,38 @@ impl GitKb {
             "CHERRY_PICK_HEAD",
         ] {
             let path = self.git_dir.join(state);
-            if path.exists() {
-                return Err(PidgesError::git(format!(
-                    "interrupted Git state detected at {}; repair the repository before mutating knowledge",
-                    path.display()
-                )));
+            match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    return Err(PidgesError::git(format!(
+                        "interrupted Git state detected at {}; repair the repository before mutating knowledge",
+                        path.display()
+                    )))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(PidgesError::git(format!(
+                        "cannot inspect {}: {error}",
+                        path.display()
+                    )))
+                }
             }
         }
         for state in ["rebase-merge", "rebase-apply"] {
             let path = self.git_dir.join(state);
-            if path.is_dir() {
-                return Err(PidgesError::git(format!(
-                    "interrupted Git state detected at {}; repair the repository before mutating knowledge",
-                    path.display()
-                )));
+            match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    return Err(PidgesError::git(format!(
+                        "interrupted Git state detected at {}; repair the repository before mutating knowledge",
+                        path.display()
+                    )))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(PidgesError::git(format!(
+                        "cannot inspect {}: {error}",
+                        path.display()
+                    )))
+                }
             }
         }
 
@@ -246,11 +291,10 @@ impl GitKb {
                 "unmerged Git entries exist; repair the repository before mutating knowledge",
             ));
         }
-
-        self.recover_dirty_entries()
+        Ok(())
     }
 
-    fn recover_dirty_entries(&self) -> Result<(), PidgesError> {
+    pub fn recover_dirty_entries(&self, exclude: Option<&str>) -> Result<(), PidgesError> {
         let mut changed = BTreeSet::new();
         for args in [
             &["diff", "--name-only", "-z", "--"][..],
@@ -259,6 +303,9 @@ impl GitKb {
         ] {
             let output = self.run_checked("git could not list pending changes", args)?;
             for path in parse_nul_paths(&output.stdout) {
+                if Some(path.as_str()) == exclude {
+                    continue;
+                }
                 if is_valid_kb_relative_path(&path) {
                     changed.insert(path);
                 }
@@ -282,8 +329,9 @@ impl GitKb {
         subject: &str,
         updated_at: &str,
     ) -> Result<(), PidgesError> {
+        let reference = relative_path.strip_suffix(".md").unwrap_or(relative_path);
         let message = format!(
-            "pidges: put kb/{relative_path} by {sent_by}: {}",
+            "pidges: put kb/{reference} by {sent_by}: {}",
             sanitise_subject(subject)
         );
         self.commit_paths(
@@ -294,8 +342,9 @@ impl GitKb {
     }
 
     pub fn commit_delete(&self, relative_path: &str) -> Result<(), PidgesError> {
+        let reference = relative_path.strip_suffix(".md").unwrap_or(relative_path);
         self.commit_paths(
-            &format!("pidges: delete kb/{relative_path}"),
+            &format!("pidges: delete kb/{reference}"),
             &[relative_path.to_string()],
             None,
         )
@@ -337,19 +386,27 @@ impl GitKb {
         let mut child = commit
             .spawn()
             .map_err(|error| PidgesError::git(format!("cannot run git commit: {error}")))?;
+        let mut write_error = None;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
+            if let Err(error) = stdin
                 .write_all(message.as_bytes())
                 .and_then(|()| stdin.write_all(b"\n"))
-                .map_err(|error| {
-                    PidgesError::git(format!("cannot send git commit message: {error}"))
-                })?;
+            {
+                if error.kind() != std::io::ErrorKind::BrokenPipe {
+                    write_error = Some(error);
+                }
+            }
         }
         let output = child
             .wait_with_output()
             .map_err(|error| PidgesError::git(format!("cannot wait for git commit: {error}")))?;
         if !output.status.success() {
             return Err(git_output_error("git commit failed", &output));
+        }
+        if let Some(error) = write_error {
+            return Err(PidgesError::git(format!(
+                "cannot send git commit message: {error}"
+            )));
         }
         Ok(())
     }
@@ -361,10 +418,19 @@ impl GitKb {
         let mut existing = Vec::new();
         let mut missing = Vec::new();
         for path in paths {
-            if self.worktree.join(path).exists() {
-                existing.push(path.clone());
-            } else {
-                missing.push(path.clone());
+            let full = self.worktree.join(path);
+            match fs::symlink_metadata(&full) {
+                Ok(metadata) if is_link_like(&metadata) || !metadata.is_file() => continue,
+                Ok(_) => existing.push(path.clone()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(path.clone())
+                }
+                Err(error) => {
+                    return Err(PidgesError::git(format!(
+                        "cannot inspect {}: {error}",
+                        full.display()
+                    )))
+                }
             }
         }
 
@@ -456,7 +522,11 @@ fn base_command(store_root: &Path, worktree: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(worktree);
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
             command.env_remove(key);
         }
     }
