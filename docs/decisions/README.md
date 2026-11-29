@@ -22,3 +22,4 @@ Index of decision records. Only **accepted** records bind.
 | [ADR-0006](0006-what-must-pass-before-v2-ships.md)                | `proposed` | 2026-11-29 | What must pass before v2 is called shipped?                          |
 | [ADR-0007](0007-how-is-pidges-deployed.md)                        | `proposed` | 2026-11-29 | How is pidges deployed, and when may that change?                    |
 | [ADR-0008](0008-which-memory-fields-are-absent.md)                | `proposed` | 2026-11-29 | Which memory fields are deliberately absent?                         |
+| [ADR-0009](0009-what-does-ci-verify.md)                           | `proposed` | 2026-11-29 | What does CI verify, and on which platforms?                         |

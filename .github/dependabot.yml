@@ -1,0 +1,17 @@
+# Keeps the SHA-pinned actions in .github/workflows and the Cargo dependencies current. The
+# seven-day cooldown leaves a new release public for a week before a pull request adopts it.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

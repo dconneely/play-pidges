@@ -32,13 +32,6 @@ evidence. All four latency checks currently fail.
 Use the benchmark to choose the field weights and the 90-day staleness threshold rather than the
 design-time guesses, and record the result in `docs/research/0001-does-pidges-beat-rg.md`.
 
-## Run the doc-kit hooks in CI
-
-**Type:** docs - **Importance:** medium - **Effort:** low
-
-The doc-kit checks now run as pre-commit hooks through `prek`. Decide whether a CI runner should also
-run `prek run --all-files`, and add it if one exists, so the map cannot drift unnoticed.
-
 ## Reconsider history and `get(commit=...)` after the dogfood gate
 
 **Type:** feature - **Importance:** low - **Effort:** high

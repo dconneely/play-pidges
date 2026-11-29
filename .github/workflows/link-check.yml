@@ -1,0 +1,49 @@
+name: Link check
+
+on:
+  schedule:
+    - cron: "0 3 * * *" # 03:00 UTC daily
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  lychee:
+    name: lychee
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Installed manually rather than via lycheeverse/lychee-action, so this step's only job is
+      # getting the pinned binary onto PATH - the check itself is scripts/check-links.sh, the same
+      # script used locally. LYCHEE_SHA256 pins the x86_64 archive itself (GitHub's recorded asset
+      # digest), not the release's own .sha256 file, which a replaced release would replace too.
+      # Bump both together.
+      - name: Install lychee
+        shell: bash
+        env:
+          LYCHEE_VERSION: v0.24.2
+          LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          filename="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sfL -o "$tmp/$filename" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-${LYCHEE_VERSION}/${filename}"
+          echo "${LYCHEE_SHA256}  $tmp/$filename" | sha256sum -c -
+          tar -xzf "$tmp/$filename" -C "$tmp"
+          install -D -t "$HOME/.local/bin" "$tmp/lychee-x86_64-unknown-linux-gnu/lychee"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check links
+        run: sh scripts/check-links.sh

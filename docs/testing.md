@@ -11,7 +11,9 @@ The test strategy, and - the part that only lives here - what is deliberately **
 | MCP end to end       | `tests/mcp.rs`                 | The five-tool surface, create/update/full replace, create-only and compare-and-swap guards, supersession and lifecycle rejection, advisory duplicates, ranked and stemmed recall, filters, hierarchical tags, global scoping, character budgets, staleness, corrupt files, pagination, two-server sharing, index repair, v1 rejection, protocol negotiation and path rejection |
 | Concurrency          | `tests/concurrency.rs`         | Ten concurrent writer and reader processes, clean commits and no `SQLITE_BUSY` failures                                        |
 | Benchmark            | `examples/benchmark.rs`        | The automated gate below: ranking against `rg`, leakage, one-shot sufficiency, overlap advice, latency, zero Git spawns and rebuild time |
-| Documentation        | `prek` hooks (`.pre-commit-config.yaml`) | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
+| Documentation        | `prek` hooks (`.pre-commit-config.yaml`), local and CI | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
+| Links                | `scripts/check-links.sh`                    | Every Markdown link, including relative paths and heading fragments, plus the cited external sources; scheduled in CI |
+| Platform matrix      | `.github/workflows/ci.yml`                  | The suite on Linux, macOS and Windows; formatting, Clippy, the documentation build, doc-kit hooks and shellcheck once on Linux   |
 
 A new test belongs in the layer that owns the failure. A validation rule belongs in the unit tests; a
 failure that needs a real Git repository belongs in `tests/git.rs`; a failure that a client can see
@@ -29,14 +31,20 @@ belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
   positives on those probes do not guarantee real-world duplicate detection.
 - **The one-second scan cache is tested for local invalidation.** The window for another process or a
   hand edit is a stated bound, not a precise measurement.
+- **Links are checked from GitHub's runner network.** A host can serve a page to a browser and refuse
+  the runner; a scheduled failure says the link needs investigation, not that it is dead.
 
 ## What is deliberately not covered
 
 - **The 14-day dogfood period across at least two agent harnesses.** It cannot be automated, and it is
   the final release gate. What would change the answer: a harness that can drive real agent sessions
   and measure whether recall is called and useful.
-- **Non-Windows platforms.** The code aims to be cross-platform, but the suite is exercised on Windows
-  and there is no CI matrix. The risk is platform-specific path, lock and rename behaviour.
+- **Platforms outside the CI matrix.** The suite runs on Linux, macOS and Windows. 32-bit targets,
+  BSD, Cygwin and non-x86 architectures are untested; the risk is platform-specific path, lock and
+  rename behaviour.
+- **The benchmark as a merge gate.** CI does not run `examples/benchmark.rs`: its latency gates are
+  wall-clock p95 measurements against a baseline recorded on one machine, which a shared runner
+  cannot reproduce. It stays a local release gate under ADR-0006; ADR-0009 sets the CI scope.
 - **Network transport, TLS, authentication, per-agent identity and remote audit.** Out of scope for
   the local MVP; see ADR-0007.
 - **Prompt injection and hostile memory content.** Memory is untrusted input and the server does not
@@ -49,15 +57,23 @@ belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
 ## Running them
 
 ```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --workspace --locked
 cargo run --release --example benchmark
 prek install
 prek run --all-files
+shellcheck tools/*.sh
+sh scripts/check-links.sh
 ```
 
 `prek install` wires the hooks into `.git/hooks` once per clone; `prek run --all-files` runs them
-over the whole repository.
+over the whole repository. `.github/workflows/ci.yml` runs the formatting, Clippy, documentation,
+doc-kit hook and shellcheck steps once on Linux, and the suite on Linux, macOS and Windows, against
+every push to `main` and every pull request. The benchmark and the link check are not merge gates:
+the benchmark stays a local release gate, and `scripts/check-links.sh` runs daily in
+`.github/workflows/link-check.yml`, which installs a checksum-pinned `lychee`.
 
 The benchmark reads the fixtures in `bench/` and writes only a temporary store. It prints the metrics
 below and exits non-zero if an automated criterion fails.
