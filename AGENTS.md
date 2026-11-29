@@ -21,7 +21,26 @@ Before you edit:
   record by restoring its accepted version.
 - After creating or changing a record, run `sh tools/doc-kit-index-decisions.sh` to regenerate the
   decisions index.
-- Run `prek install` once after cloning, and `prek run --all-files` before committing. The doc-kit
-  hooks check the map, decision records, research notes and plan.
 - Delete finished plan entries; don't mark them done.
 - Adding a document means updating `DOC-MAP.md` in the same commit.
+
+## Conventions
+
+- Use UK English spelling and grammar in prose, comments and commit messages. Never in quoted text,
+  proper names or identifiers a tool defines.
+- Commit subjects follow Conventional Commits, `type: summary` or `type(scope): summary`, starting
+  in lower case. The body holds the history: what changed and why, including what was tried and any
+  measurements.
+- Nothing committed may contain personal information or secrets: no real user names, personal email
+  addresses, home-directory paths, machine names, tokens, keys or account IDs, in files, tests,
+  examples or commit messages. Use placeholders such as `/home/you`; the owner's handle in project
+  URLs and `CODEOWNERS`, a decision record's `decision-makers`, and functional addresses such as
+  `pidges@pidges.local` are exceptions.
+- Keep every change working on Windows, macOS and Linux; CI runs the suite on all three.
+
+## Before committing
+
+- Run `prek install` once after cloning, and `prek run --all-files` before committing. The doc-kit
+  hooks check the map, decision records, research notes and plan; CI repeats them.
+- Follow `docs/testing.md`'s "Running them" for the checks a change needs.
+- Once the owner has pushed, check CI and fix a failure before anything else.
