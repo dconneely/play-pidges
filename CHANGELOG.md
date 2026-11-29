@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The minimum supported Rust version is now 1.89, required by the updated `rusqlite`; `dirs`,
   `rusqlite` and `sha2` are updated to their current releases, and the standard library's file lock
   replaces `fs4`.
+- The portable skill's Windows setup examples use placeholder paths instead of a machine-specific
+  user directory.
 
 ## 2.0.0-rc.1 - 2026-11-29
 

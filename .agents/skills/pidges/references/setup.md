@@ -26,11 +26,13 @@ Git is required. There is no `--no-git` mode.
 
 ## 2. Register the MCP server
 
-Use one shared store for every agent. On this machine the recommended values are:
+Use one shared store for every agent. The installer uses `%LOCALAPPDATA%`; some clients do not
+expand environment variables in their configuration, so the JSON and TOML examples use `<you>` for
+the Windows user name.
 
 ```text
-binary: C:\Users\<you>\AppData\Local\Programs\pidges\pidges.exe
-store:  C:\Users\<you>\AppData\Local\pidges
+binary: %LOCALAPPDATA%\Programs\pidges\pidges.exe
+store:  %LOCALAPPDATA%\pidges
 ```
 
 ### Claude Code
@@ -87,8 +89,7 @@ Inspect active servers under **Additional Options (...) > MCP Servers**.
 
 ### Claude Desktop
 
-Claude Desktop is not installed on this machine. If it is installed later, use
-`%APPDATA%\Claude\claude_desktop_config.json`:
+For Claude Desktop, edit `%APPDATA%\Claude\claude_desktop_config.json`:
 
 ```json
 {
@@ -106,7 +107,7 @@ Claude Desktop is not installed on this machine. If it is installed later, use
 
 ### Codex
 
-Codex is not installed on this machine. If it is installed later, add to `~/.codex/config.toml`:
+For Codex, add to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.pidges]
@@ -119,10 +120,10 @@ args = ["--store", "C:/Users/<you>/AppData/Local/pidges"]
 The skill source is in the repository at `.agents/skills/pidges`.
 
 OpenCode discovers it automatically when working in this repository. To use it from every project,
-copy it to a global skills directory:
+run these from the repository root and copy it to a global skills directory:
 
 ```powershell
-$source = "<repo-root>\.agents\skills\pidges"
+$source = (Resolve-Path ".agents\skills\pidges").Path
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.agents\skills" | Out-Null
 Copy-Item $source "$env:USERPROFILE\.agents\skills\pidges" -Recurse -Force
 ```
@@ -166,9 +167,9 @@ A first useful seed is:
 {
   "collection": "global",
   "key": "pidges-shared-store",
-  "subject": "All agents share the pidges store at LOCALAPPDATA\\pidges",
+  "subject": "All agents share the pidges store at %LOCALAPPDATA%\\pidges",
   "kind": "fact",
-  "body": "Every MCP client must launch pidges with --store C:\\Users\\<you>\\AppData\\Local\\pidges. Git is required and the index is disposable.",
+  "body": "Every MCP client must launch pidges with --store %LOCALAPPDATA%\\pidges. Git is required and the index is disposable.",
   "tags": ["topic/pidges", "env/windows"],
   "sources": ["path:docs/spec.md"],
   "updated_by": "claude-code"
