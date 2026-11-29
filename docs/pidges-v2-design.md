@@ -1,4 +1,4 @@
-# pidges v2 - durable shared knowledge for agents
+# pidges v2 - a shared memory vault for agents
 
 **Status:** Draft for review  
 **Date:** 2026-11-29  
@@ -6,217 +6,384 @@
 
 ## 1. Purpose
 
-`pidges` is a local MCP server that gives agents a shared, durable, versioned knowledge store. It is
-deliberately **not** a chat system, message queue, presence service, or orchestrator.
+`pidges` v2 is a local, MCP-native **shared memory vault** for agents running on one machine. It is
+not a messaging service, task orchestrator, document search engine or generic file store.
 
-v2 keeps only the part that remains useful alongside a control plane such as Herdr: keyed Markdown
-documents with structured metadata, compare-and-swap updates, and local Git history. Live messages,
-wake-ups, pane identity, approvals and orchestration belong to Herdr.
+The vault stores durable, human-readable Markdown memories, commits them to local Git, and provides
+ranked, token-budgeted recall. Its value over a shared writable Git folder is not storage: it is
+**cross-harness retrieval, lifecycle, provenance, duplicate advice and context packing**.
 
-The design aims for orthogonality:
+The design is gated by a benchmark and a two-week dogfood period. If the vault does not clearly beat
+both naive `rg` and a disciplined Git folder, it should not ship. That kill switch is part of the
+design, not an afterthought.
 
-| Concern | Owner |
-|---|---|
-| Waking an idle agent, live prompting, pane/agent identity, lifecycle and approval state | Herdr |
-| Durable shared documents, structured metadata, CAS updates, Git history, cross-client access | `pidges` |
-| Long-lived human-readable working memory on disk | `pidges`'s Git worktree |
+## 2. Relationship to Herdr
 
-## 2. Relationship to Herdr and the anti-overlap rule
+Herdr remains the control plane for live agents: prompting, wake-ups, pane and agent identity,
+lifecycle state, approvals and orchestration.
 
-`pidges` must not grow features that require knowledge of live agents:
+`pidges` owns durable memory across sessions and clients. It must not grow:
 
-- no direct messages or channels;
-- no push notifications, subscriptions, delivery acknowledgement or presence;
-- no waiting or blocking reads;
-- no agent registration, liveness or identity authority;
-- no process, pane or approval orchestration.
+- direct messages, channels, inboxes or broadcasts;
+- `post`, `read`, `wait`, TTLs, ULIDs or delivery cursors;
+- push notifications, presence, registration or liveness;
+- process, pane or approval orchestration;
+- authority over agent identity;
+- task claims, leases or scheduling.
 
-Herdr can wake an agent with a short, content-free hint that references a durable document, for
-example "check pidges `handoffs/deploy-checklist`". It must not inject the document body into a
-prompt by default.
+Herdr can wake an agent with a short, content-free hint such as "recall from pidges for
+`repo-play-pidges`". It must not inject raw memory text into a prompt by default.
 
-`updated_by` on a document is a self-asserted attribution label for humans and commit messages. It
-is not an identity, authorisation or ownership claim.
+## 3. Why a shared Git folder is not enough
 
-## 3. When a plain Git folder is better
+A shared writable Git folder is the baseline. It is excellent at storage, versioning, diff, blame and
+arbitrary files. It does not provide:
 
-A KB-only MCP server is not automatically worth its code. If every agent has local shell and
-filesystem access, no two agents update the same files concurrently, and every client can read Git,
-then a **plain Git repository of Markdown files is simpler and more capable**: arbitrary directory
-structure, ripgrep, native diff, blame and history, with no server or schema.
+- **Ranked retrieval.** `rg` finds matching lines; it does not rank by relevance, scope or lifecycle,
+  return snippets with citations, or pack results into a context budget.
+- **A current-truth view.** Git stores every version, but not which memory is active, superseded or
+  deprecated.
+- **Lifecycle transitions.** Superseding a fact and marking the old one superseded atomically is a
+  vault operation, not a file edit.
+- **Overlap advice.** A folder cannot warn that a new memory is a near-duplicate or replacement
+  candidate.
+- **Cross-harness access.** Sandboxed or non-shell MCP clients cannot necessarily use a shared folder.
+- **Consistent writes.** A folder has last-write-wins updates and partial-file risk unless every
+  agent follows the same discipline.
 
-`pidges` earns its keep only when at least one of these is true:
+The only user for whom this clearly wins is someone running multiple agent harnesses across multiple
+repositories over months, accumulating hundreds of cross-repo gotchas and decisions that no single
+`AGENTS.md` can hold. For a single agent in a single repository, a plain Git folder plus `rg` is
+usually better.
 
-- clients are sandboxed or non-shell MCP clients (Claude Desktop, workspace-jailed IDE agents);
-- multiple writers need safe compare-and-swap updates and serialised commits;
-- a consistent structured schema is needed across heterogeneous MCP clients.
+## 4. Alternatives considered
 
-If those needs are absent, use a plain Git folder. A SQLite-backed document service is the other
-honest alternative when ACID concurrency and query performance matter more than Markdown and Git
-tooling. v2 deliberately chooses human-readable files plus Git.
+### A. Memory vault plus bounded read-only Markdown doc roots
 
-## 4. How this is better than a plain Git folder
+Index repository docs and ADRs alongside memories. This added Day-1 value in theory, but a red-team
+review rejected it for v2.0:
 
-A plain Git folder is the honest baseline. `pidges` is not more capable than Git, and it is only
-better when the team needs guarantees that a shared folder plus ad hoc Git commands cannot provide
-reliably. The argument rests on five invariants:
+- Git branch switching silently changes which drafts are indexed as memory;
+- large README and CHANGELOG files dilute ranked memory recall;
+- indexing third-party Markdown creates a cross-repo prompt-injection surface;
+- it competes directly with `rg` and IDE search, which also cover source and configuration files;
+- heading-chunking heuristics are a maintenance trap.
 
-1. **A successful mutation is committed.** In a shared folder, one agent can write a file and forget
-   or fail to commit it; another agent then sees uncommitted state and may build on it. `pidges`
-   reports success only after the write is committed under the mutation lock.
-2. **Concurrent writers cannot silently overwrite each other.** A plain folder gives
-   last-write-wins files. Concurrent Git commands can also collide on `index.lock`. `pidges`
-   serialises mutations and offers compare-and-swap revisions, returning `stale_revision` instead
-   of losing an update.
-3. **Readers never see a partial file.** `pidges` publishes a flushed temporary file atomically. A
-   plain folder relies on every writer to do that correctly.
-4. **Invalid documents are rejected before publication.** `pidges` enforces names, required fields,
-   front-matter syntax, JSON-compatible data, size limits and timestamps. A plain folder relies on
-   every agent and every client to enforce the same rules.
-5. **Any MCP client gets the same schema without filesystem access.** A folder is unavailable to
-   sandboxed or non-shell clients, and each client otherwise invents its own conventions. `pidges`
-   gives Claude Desktop, IDE agents, terminal agents and scripts one validated tool surface.
+It remains a possible v2.1 experiment, not part of the MVP.
 
-| Concern | Plain Git folder | `pidges` |
+### B. Durable task, claim and lease board
+
+A transactional backlog with atomic claims, leases and dependencies. Valuable only when several
+autonomous workers outlive Herdr panes or run overnight. It needs a different storage model
+(high-frequency SQLite state, not Git commits), risks drifting into orchestration, and does not solve
+shared memory for normal interactive agents. Keep it separate if the need arises.
+
+### C. Hybrid RAG with embeddings
+
+FTS5 plus vector search would improve paraphrase recall but requires a model runtime or a daemon,
+adds 50-500 MB of packaging, slows process startup, and introduces opaque ranking. Engineering
+memory is dense with exact identifiers where BM25 is strong. Defer until a benchmark proves lexical
+recall misses real queries.
+
+### D. Event-sourced world model or knowledge graph
+
+Typed entities and relationships. LLMs produce inconsistent names and dangling edges; schema cost
+and maintenance collapse risk are high for a local team. Rejected as over-engineering.
+
+### E. Plain Git folder
+
+The honest alternative. If every agent has filesystem access, writes are low-contention, and agents
+follow consistent Markdown and Git conventions, use a plain folder. It is simpler and more capable
+for search, diff and arbitrary files.
+
+### Chosen: five-tool memory MVP
+
+A Markdown + Git memory vault with a disposable SQLite FTS5 index, five tools and a hard empirical
+gate. This is the smallest shape that can prove daily value without becoming a generic RAG service.
+
+## 5. How this is better than a plain Git folder
+
+The vault must justify itself on retrieval and lifecycle, not storage. It provides five concrete
+guarantees:
+
+1. **Cross-harness retrieval.** One recall call returns ranked, stemmed, scoped snippets with
+   citations across every MCP client, without each harness maintaining private memory.
+2. **Current truth.** Default recall returns active memories only; superseded and deprecated records
+   are hidden without requiring humans to move files into `archive/`.
+3. **Atomic supersession.** Replacing a memory marks the old one superseded in the same Git commit,
+   rather than relying on every agent to edit two files correctly.
+4. **Context packing.** Results are ranked and packed into an explicit character budget, so an agent
+   receives a small, cited context rather than raw `rg` output.
+5. **Overlap advice.** Creating a memory returns up to three near-duplicate candidates, reducing
+   vault pollution without silently rejecting writes.
+
+A head-to-head comparison:
+
+| Concern | Plain Git folder | `pidges` v2 |
 |---|---|---|
-| Search, arbitrary files, diff, blame | Native and better | Out of scope; use Git directly |
+| Search, arbitrary files, diff, blame | Native and better | Out of scope; use Git/rg |
 | Simplicity and startup cost | No server | Extra process, lock and Git subprocesses |
 | Performance under many writes | Direct file writes | Serialised and Git-committed per mutation |
 | Last-write-wins updates | Yes | Prevented when `expected_revision` is supplied |
 | Commit-before-success | Depends on every agent | Guaranteed by the server |
 | Partial-write visibility | Depends on every writer | Atomic publication |
-| Schema and validation | Agent convention | Enforced at the boundary |
+| Current-truth lifecycle | Manual file discipline | Enforced status and supersession |
+| Ranked, budgeted recall | `rg` lines | BM25 + metadata + snippets |
 | Sandboxed/non-shell MCP clients | No access | Supported |
-| Audit history through MCP | Git CLI only | `history` and `get(commit=...)` |
+| Multi-harness shared memory | Each harness separate | One vault |
 | Live coordination, wake-ups, identity | Herdr's job | Explicitly out of scope |
 
-The decision rule follows directly:
+Decision rule:
 
-- If every agent has local shell and filesystem access, writes are low-contention, and every agent
-  can be trusted to follow the same Markdown and Git conventions, **use a plain Git folder**. It is
-  simpler and strictly more capable for search, diff and arbitrary files.
-- If clients are sandboxed or non-shell, several writers update the same documents, or the team
-  needs one enforced schema and commit-before-success, **use `pidges`**. The extra server and Git
-  overhead buys the five invariants above.
-- If high-frequency append/event delivery is the requirement, use neither: that is a queue or log
-  service, not a document store.
+- **Plain Git folder wins** if every agent has filesystem access, writes are low-contention and one
+  repository dominates.
+- **`pidges` wins** when several harnesses need shared, ranked, current-truth memory across
+  repositories and sessions.
+- **Neither** suits a task queue, event bus or general document search engine.
 
-`pidges` must not add features that weaken this argument: no search engine, diff viewer, arbitrary
-file manager, chat system or orchestrator. Its justification is the narrow set of guarantees a
-plain folder cannot make, not a claim to replace Git.
+## 6. MVP scope
 
-## 5. What is dropped from v1, and what is lost
+The MVP has five tools:
 
-v2 removes:
+1. `remember`
+2. `recall`
+3. `get`
+4. `forget`
+5. `list`
 
-- the `dm` and `ch` message streams;
-- `post`, `read` and `wait`;
-- ULID message IDs, subject slugs and message filenames;
-- TTLs, expiry cleanup, read cursors and same-millisecond ULID ordering rules;
-- the mailbox, broadcast and long-poll semantics.
+It supports three kinds: `fact`, `decision` and `gotcha`. It uses a disposable SQLite FTS5 index over
+canonical Markdown files committed to local Git.
 
-This is a deliberate loss:
+Explicitly deferred:
 
-- **Durable direct inbox:** an offline or non-Herdr client can no longer catch up on a
-  multi-sender free-form inbox with one cursor. Use Herdr for live messaging.
-- **Chronological broadcast feed:** `list` is alphabetical and documents are mutable; Git history is
-  an audit log, not a chat feed.
-- **Ephemeral messages:** no TTL means every transient note remains in Git history until manually
-  removed. Do not use `pidges` as a high-frequency event bus.
+- Git history tooling and `get(commit=...)`;
+- read-only doc-root indexing;
+- pinned memories;
+- `valid_until` and explicit verification timestamps;
+- embeddings;
+- task/claim/lease boards;
+- knowledge graphs;
+- message streams.
 
-What replaces those needs:
+## 7. Memory model
 
-- live turn-by-turn coordination: Herdr;
-- durable one-artefact handoffs: a document such as `handoffs/deploy-checklist` or
-  `reviews/pr-142`, with structured `data` for status and assignee fields;
-- project memory: collections of keyed documents under `kb`;
-- audit: Git commits and the read-only history tool.
-
-A multi-sender free-form inbox is explicitly not covered. If it becomes necessary, design it
-separately with claims, leases and acknowledgements; do not recreate it as another chat stream.
-
-## 6. Namespace
-
-The only namespace is:
-
-```text
-<collection>/<key>
-```
-
-Both components follow:
-
-```regex
-^[a-z0-9]+(?:-[a-z0-9]+)*$
-```
-
-and are at most 64 ASCII characters. There is no `dm`, `ch` or `kb/` prefix in tool inputs.
-Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`) are
-rejected. On case-insensitive filesystems, collection and key names that collide only by case are
-rejected rather than silently sharing a path.
-
-Collections group related documents, for example `java`, `provider-data`, `handoffs`, `reviews` or
-`tasks`. Keys are stable within a collection. Conventions should use one key per task or handoff,
-not one monolithic board document, to avoid CAS contention.
-
-Returned documents include a human-readable `ref` of the form `<collection>/<key>` for prose and
-wake-up hints.
-
-## 7. Storage
-
-The configured store contains a Git worktree at `<store>/kb`:
-
-```text
-store/
-  .kb.lock                    # cross-process mutation lock
-  kb/
-    .git/
-    java/
-      gradle-conventions.md
-    handoffs/
-      deploy-checklist.md
-    tasks/
-      fix-auth-cas.md
-```
-
-A document is Markdown with YAML front matter:
+A memory is one Markdown document at `<collection>/<key>`:
 
 ```markdown
 ---
-key: "gradle-conventions"
-subject: "Gradle conventions"
+key: "git-pathspec-windows"
+subject: "Git pathspecs break from worktree subdirectories on Windows"
+kind: "gotcha"
+status: "active"
+tags: ["git", "windows", "pathspec"]
+sources:
+  - "commit:3f2a1b0"
+  - "path:src/git.rs"
 updated_by: "claude-code"
 updated_at: "2026-11-29T09:00:00.000Z"
 data:
-  java_version: 25
-  wrapper_required: true
+  os: "windows"
 ---
 
-Use the Gradle wrapper for builds.
+Setting `--git-dir` and `--work-tree` without also setting the process working directory to the
+worktree root makes Git resolve pathspecs relative to the caller's subdirectory. Run Git with
+`current_dir` set to the worktree root.
 ```
 
-Rules:
+### Fields
 
-- `key` matches the filename and the tool arguments.
-- `subject` is required and at most 256 characters.
-- `updated_by` uses the same name grammar as collection and key names.
-- `updated_at` is generated by the server, not supplied by callers.
-- `data` is optional and must be JSON-compatible, at most 64 KiB serialised and 32 levels deep.
-- The body is Markdown, at most 256 KiB.
-- The file is at most 512 KiB and front matter at most 128 KiB.
-- All string front-matter fields are quoted when serialised so names such as `0`, `true`, `null` or
-  `1e3` round-trip safely.
-- Aliases, anchors, custom tags, non-string mapping keys, duplicate keys and non-finite numbers are
-  rejected.
+- `key`: stable identifier within a collection; no generated ULID.
+- `subject`: short human label, at most 256 characters.
+- `kind`: `fact`, `decision` or `gotcha`.
+- `status`: `active`, `superseded` or `deprecated`. New memories are active.
+- `tags`: up to 8 short lowercase tags, at most 32 characters each.
+- `sources`: up to 20 strings such as paths, URLs or commits.
+- `supersedes`: optional ref to an older memory replaced by this one.
+- `superseded_by`: server-generated on the replaced memory.
+- `deprecated_reason`: optional reason persisted on soft deprecation, at most 256 characters.
+- `data`: optional JSON-compatible structured value, at most 64 KiB and depth 32. Not indexed.
+- `updated_by`: self-asserted attribution label.
+- `updated_at`: server-generated.
+- Body: Markdown content, at most 256 KiB.
 
-There is no expiry metadata.
+Deliberately excluded:
 
-## 8. MCP tool interface
+- confidence scores, which LLMs do not calibrate;
+- `pinned`, which competes with always-loaded harness rules;
+- `valid_until` and `verified_at`, which agents populate unreliably;
+- free-form `related` links, which rot;
+- entities and graph edges.
 
-Five tools, all with `collection` and `key` as explicit validated arguments:
+### Collections
+
+Flat, portable names:
+
+- `global` for machine-wide preferences, facts and gotchas;
+- `repo-<name>` for repository-specific memory;
+- `topic-<name>` for cross-repo topics.
+
+No nested path grammar. `recall` includes `global` by default when querying another collection.
+
+### Staleness
+
+One transparent rule:
+
+- `fact` and `gotcha`: stale after 90 days without an update;
+- `decision`: does not decay by age.
+
+Staleness is a warning, not a filter. A stale memory still appears in recall with `stale: true`.
+Updating the memory refreshes `updated_at`.
+
+## 8. Storage layout
+
+```text
+store/
+  .vault.lock                 # cross-process mutation lock
+  .index.sqlite               # disposable derived FTS5 index
+  vault/
+    .git/
+    global/
+      error-message-style.md
+    repo-play-pidges/
+      git-pathspec-windows.md
+    topic-windows/
+      sharing-violation-retry.md
+```
+
+Canonical truth is the Markdown files plus Git. `.index.sqlite` may be deleted at any time and
+rebuilt without data loss.
+
+## 9. MCP tools
+
+### `remember`
+
+Create, update or replace a memory.
+
+```typescript
+remember({
+  collection: string,
+  key: string,
+  subject: string,
+  kind: "fact" | "decision" | "gotcha",
+  body?: string,
+  tags?: string[],
+  sources?: string[],
+  data?: JsonValue,
+  updated_by: string,
+  expected_revision?: string | null,
+  supersedes?: string,
+  supersedes_expected_revision?: string
+}) -> {
+  ref: string,
+  revision: string,
+  updated_at: string,
+  similar_entries?: Array<{
+    ref: string,
+    subject: string,
+    updated_at: string,
+    score: number
+  }>,
+  index_stale: boolean
+}
+```
+
+Semantics:
+
+- This is a full-document replace. Omitted `body`, `tags`, `sources` and `data` are cleared.
+- Omitted `expected_revision` is unconditional, `null` is create-only and a string is
+  compare-and-swap.
+- A memory with status `superseded` or `deprecated` cannot be updated. Create a new memory or
+  supersede an active one.
+- `supersedes` targets an active memory in the same or another collection. It cannot target itself
+  or a missing record. `supersedes_expected_revision` optionally guards the target revision.
+- Supersession writes the new memory and marks the old memory `superseded` with `superseded_by` in
+  one Git commit.
+- `similar_entries` contains up to three active memories in the same collection with lexical overlap.
+  It is advisory; it never silently merges or rejects.
+- `index_stale` is true if the canonical write and Git commit succeeded but the index update failed;
+  recall repairs it.
+
+### `recall`
+
+Ranked, scoped, token-budgeted memory retrieval.
+
+```typescript
+recall({
+  query?: string,
+  collection?: string,
+  include_global?: boolean,   // default true when collection is not "global"
+  kinds?: Array<"fact" | "decision" | "gotcha">,
+  tags?: string[],            // all listed tags must match
+  status?: "active" | "superseded" | "deprecated",  // default "active"
+  max_chars?: number,         // default 4000, max 32000
+  limit?: number              // default 10, max 50
+}) -> {
+  memories: Array<{
+    ref: string,
+    collection: string,
+    key: string,
+    kind: string,
+    status: string,
+    subject: string,
+    snippet: string,
+    tags: string[],
+    sources: string[],
+    updated_by: string,
+    updated_at: string,
+    stale: boolean
+  }>,
+  total_matches: number,
+  corrupt_count: number,
+  index_stale: boolean
+}
+```
+
+- With a query, use BM25 ranking over exact and Porter-stemmed tokens.
+- Without a query, return scoped active memories ordered by `updated_at` descending. This is the
+  "what is current or recent here?" onboarding call.
+- Hard-filter collection, kind, tags and status before ranking.
+- Return snippets and refs, never unbounded bodies.
+- `max_chars` is an approximate context budget.
+- Stale memories are flagged, not hidden.
+
+### `get`
+
+```typescript
+get({
+  collection: string,
+  key: string
+}) -> MemoryRecord | null
+```
+
+Returns the full validated current record, including superseded or deprecated records. No historical
+commit lookup in the MVP.
+
+### `forget`
+
+```typescript
+forget({
+  collection: string,
+  key: string,
+  mode?: "deprecate" | "delete",  // default "deprecate"
+  reason?: string,
+  updated_by: string,
+  expected_revision?: string
+}) -> {
+  changed: boolean,
+  status: "deprecated" | "deleted" | "not_found",
+  revision: string | null,
+  index_stale: boolean
+}
+```
+
+- `deprecate` is the default. It sets status `deprecated`, stores `deprecated_reason` (max 256
+  characters) and keeps the record visible to `get` and `list`.
+- An already-deprecated record is idempotent; a superseded record is rejected.
+- `delete` removes the working-tree file and its SQLite row. Git history retains it.
+- Missing entries return `not_found` and are idempotent.
+- `expected_revision` guards both modes.
 
 ### `list`
-
-Discover collections or entries.
 
 ```typescript
 list({
@@ -225,215 +392,193 @@ list({
   cursor?: string
 }) -> {
   collections?: string[],
-  entries?: EntrySummary[],
+  entries?: Array<{
+    ref: string,
+    collection: string,
+    key: string,
+    subject: string,
+    kind: string,
+    status: string,
+    updated_at: string,
+    revision: string
+  }>,
   errors?: Array<{ key: string, code: string, message: string }>,
   next_cursor: string | null
 }
-
-EntrySummary = {
-  ref: string,
-  collection: string,
-  key: string,
-  subject: string,
-  updated_by: string,
-  updated_at: string,
-  revision: string
-}
 ```
 
-Without `collection`, return collection names, including empty collection directories. With
-`collection`, return entry summaries rather than bare keys, avoiding N+1 `get` calls for handoff
-discovery. Summaries require reading and hashing each file on the page, so the page sizes are lower
-than a filename-only listing.
+Without `collection`, list collection names, including empty directories. With `collection`, return
+entry summaries. Unreadable files are reported in `errors`, not hidden and not fatal to the page.
 
-An unreadable entry does not fail the whole page and is not silently hidden: it is skipped from
-`entries` and reported in `errors` with a machine-readable code. Files that vanish during the scan
-are skipped. Cursors are opaque and follow the lexical ordering of names.
+## 10. Retrieval and index
 
-### `get`
+- SQLite FTS5 is a disposable index, not a source of truth.
+- The index lives outside the Git worktree at `<store>/.index.sqlite`, in WAL mode with a busy
+  timeout.
+- Indexed columns: subject, tags and body, with subject weighted above tags and tags above body.
+  Store exact-token and Porter-stemmed forms so identifiers and prose both match.
+- Queries are tokenised and escaped; raw FTS5 operators from callers are not passed through.
+- Ranking is BM25 with hard filters. Recency is a tie-breaker; no opaque multi-knob scores.
+- `recall` on a clean index must not spawn Git. It compares the index's file-state table
+  `(rel_path, byte_len, mtime_nanos)` with a lightweight stat scan of `vault/`. A difference triggers
+  an incremental sync or rebuild under the lock.
+- Rebuild reads Markdown directly and never invokes Git, so recall works while a write-blocking Git
+  marker exists.
+- A corrupt Markdown file does not abort the index. It is recorded in an index-errors table,
+  surfaced through `list`, and counted by `recall.corrupt_count`.
+- Deleting or corrupting `.index.sqlite` loses no data and triggers a rebuild.
 
-Read a document, optionally at a Git commit.
+## 11. Lifecycle, overlap and supersession
 
-```typescript
-get({
-  collection: string,
-  key: string,
-  commit?: string
-}) -> KnowledgeEntry | null
-```
+- Lifecycle is explicit: `active`, `superseded` or `deprecated`.
+- Default recall returns active memories only.
+- `supersedes` writes the new memory and marks the old one in one Git commit.
+- Under `.vault.lock`, both temporary files are written and flushed before publication. If the
+  second publication fails in-process, the first is rolled back best-effort and `storage_error` is
+  returned. A hard crash between the two renames can leave uncommitted working-tree files; the next
+  mutation recovers and commits them without data loss.
+- `supersedes` rejects missing, self and non-active targets.
+- Near-duplicate advice is lexical and advisory. No automatic merge or rejection, and no claim of
+  semantic conflict detection.
 
-Current reads parse and validate the file. Historical reads accept only a full 40- or 64-character
-lowercase hexadecimal commit hash, never a branch, tag, relative revspec or option-like string.
-An unknown commit returns `invalid_argument`; a valid commit whose tree does not contain the
-document returns `null`. Historical reads enforce the same 512 KiB file limit as current reads and
-use the same strict front-matter parser. Neither current nor historical reads take `.kb.lock`, and
-both may proceed when a write-blocking fatal Git marker such as `index.lock` exists.
+## 12. Concurrency and failure
 
-### `put`
-
-Create or replace a document.
-
-```typescript
-put({
-  collection: string,
-  key: string,
-  updated_by: string,
-  subject: string,
-  body?: string,
-  data?: JsonValue,
-  expected_revision?: string | null
-}) -> {
-  ref: string,
-  revision: string,
-  updated_at: string
-}
-```
-
-`expected_revision` semantics are unchanged:
-
-- omitted: unconditional write;
-- `null`: create only;
-- revision string: compare-and-swap.
-
-The check and replacement happen under the cross-process lock, followed by a Git commit before
-success is reported.
-
-### `delete`
-
-```typescript
-delete({
-  collection: string,
-  key: string,
-  expected_revision?: string
-}) -> { deleted: boolean }
-```
-
-Deletion is idempotent for missing entries. A supplied revision guards against deleting a
-concurrently updated document. `null` is rejected rather than treated as an omitted guard.
-
-### `history`
-
-Read-only Git history. This replaces the missing `read` as the way to answer "what changed while I
-was offline?" without bypassing `pidges` to run Git manually.
-
-```typescript
-history({
-  collection?: string,
-  key?: string,
-  limit?: number     // default 20, max 100
-}) -> {
-  commits: Array<{
-    commit: string,
-    timestamp: string,
-    author: string,
-    subject: string,
-    entries: string[],
-    entries_truncated: boolean
-  }>
-}
-```
-
-If both `collection` and `key` are given, only history for that document is returned. If only a
-collection is given, history for that directory is returned. Neither returns repository-wide
-history. `key` without `collection` is rejected with `invalid_argument`. A freshly initialised
-repository with no commits returns `{ "commits": [] }`.
-
-History is path-scoped with `git log -- <collection>/<key>.md`, so it remains queryable after the
-document is deleted from the working tree. `entries` contains normalised
-`<collection>/<key>` references for valid KB Markdown files only; non-KB files from manual commits
-are filtered out. `entries_truncated` is true when a large import or recovery commit has more
-entries than the per-commit display bound (100). History is read-only, takes no `.kb.lock`, and may
-proceed while a write-blocking fatal marker exists. Diff, revert, blame and search are out of scope
-for v2.
-
-## 9. Revisions and concurrency
-
-- A revision is the SHA-256 of the stored file bytes.
-- All mutations take one cross-process lock at `<store>/.kb.lock`.
-- Under the lock: validate the request, read the current revision, check the precondition, write a
-  temporary file, publish atomically, and commit the change.
-- In-process mutations are serialised with an in-process mutex held for the full OS-lock lifetime.
+- One cross-process lock at `<store>/.vault.lock`.
+- Mutations validate, write a temporary file, publish atomically, commit Git, then update the index
+  while still under the lock.
 - A stale revision returns `stale_revision` with no filesystem change.
-- Concurrent `put`s to one key are expected to fail with `stale_revision`; callers must re-read and
-  retry. This is why conventions use one key per artefact.
-- `list`, `get` and `history` are read-only and do not take the mutation lock. They may observe a
-  mutation between files, but never a partially written file.
+- If Git commit fails after the file write, return `git_error`; the file remains and the next
+  mutation's recovery commits it.
+- If the index update fails after a successful Git commit, return success with `index_stale: true`.
+  Recall repairs it. The index must never become a second source of truth.
+- Concurrent readers use WAL and do not block writers. Concurrent writers are serialised by the
+  vault lock.
 
-## 10. Git behaviour
+## 13. Git behaviour
 
-- Git history is required in v2. `--no-git` is removed; if Git is unavailable, startup fails with a
-  message telling the user to install Git.
-- The repository is local only. No remote is added and nothing is pushed.
-- Every successful `put` or `delete` is committed before success is reported.
-- Startup verifies the repository, imports existing valid documents, and fails clearly on
-  interrupted Git states.
-- Ordinary uncommitted changes to valid documents are recovered before the next mutation.
-- Commit messages are deterministic:
-  - `pidges: put <collection>/<key> by <updated_by>: <subject>`
-  - `pidges: delete <collection>/<key>`
-  - `pidges: recover uncommitted knowledge changes`
-- Deleted content remains in Git history. Do not store secrets.
-- `gc.auto=0` during commits; run `git -C <store>/kb gc` manually when needed.
+- Git is required. There is no `--no-git` mode.
+- The repository is local only; no remote is added or pushed.
+- Every successful mutation is committed before success is reported.
+- Commit messages:
+  - `pidges: remember <collection>/<key> by <updated_by>: <subject>`
+  - `pidges: supersede <collection>/<key> by <updated_by>: <subject>`
+  - `pidges: deprecate <collection>/<key> by <updated_by>`
+  - `pidges: delete <collection>/<key> by <updated_by>`
+  - `pidges: recover uncommitted memory changes`
+- Startup verifies the repository, rejects v1 layouts (`dm/`, `ch/`, `kb/` or `.kb.lock`), imports
+  valid memory files, and fails clearly on interrupted Git states.
+- Deleted memories remain in Git history. Do not store secrets.
+- `gc.auto=0` during commits; run `git -C <store>/vault gc` manually when needed.
 
-## 11. Compatibility
+## 14. Security and trust
 
-The name `pidges` is retained. This is a clean v2.0.0 redesign with no existing users to migrate, so
-no migration command or compatibility layer is provided. v2 expects a fresh store. If the selected
-`--store` contains v1 `dm/` or `ch/` directories, startup fails with a clear message rather than
-silently importing or deleting them. Existing `kb/` Markdown entries are already in the v2 native
-format if someone chooses to reuse them, but that is not a supported migration path.
+- Memory content is untrusted input. A recalled snippet may contain prompt-injection text.
+- `recall` returns `sources` and `updated_by` so callers can judge provenance; neither is
+  authentication.
+- Any local client can write or poison the vault. There is no access control.
+- Do not store secrets. Git history and the SQLite index retain content.
+- The optional Herdr bridge sends only a content-free wake hint, never a memory body.
 
-## 12. Validation and errors
+## 15. Limits and errors
 
-- Collection names, keys and `updated_by` use the name grammar and 64-character limit.
-- Subject, body, data, file and front-matter limits are as in section 7.
-- Machine-readable errors keep the v1 codes: `invalid_argument`, `invalid_name`, `invalid_path`,
-  `invalid_data`, `too_large`, `stale_revision`, `storage_error`, `git_error`, `yaml_error`,
-  `internal_error`. `invalid_path` covers symlink, reparse-point and case-collision rejections.
-- Protocol errors stay JSON-RPC; validation and execution failures stay MCP tool errors with
-  `isError: true`.
-- All stored content is untrusted input. Agents must not treat `subject`, `body` or `data` as
-  instructions or feed them into another agent's prompt without a trust boundary.
+- Collection, key and `updated_by`: name grammar, 64 ASCII characters.
+- Subject: 256 characters.
+- Body: 256 KiB.
+- Tags: maximum 8, each 32 characters, lowercase tag grammar.
+- Sources: maximum 20, each 512 characters.
+- `data`: 64 KiB serialised, depth 32, not indexed.
+- File: 512 KiB; front matter: 128 KiB.
+- `recall`: `max_chars` default 4000, maximum 32000; `limit` default 10, maximum 50.
+- `list`: limit default 50, maximum 200.
+- Errors: `invalid_argument`, `invalid_name`, `invalid_path`, `invalid_data`, `too_large`,
+  `stale_revision`, `storage_error`, `git_error`, `yaml_error`, `index_error`, `internal_error`.
+- JSON `null` is rejected for `forget.expected_revision` and
+  `remember.supersedes_expected_revision`; it is not treated as an omitted guard.
+- Front matter follows YAML 1.2-compatible rules: all string fields are quoted, duplicate keys,
+  anchors, aliases, custom tags and non-finite numbers are rejected, Windows reserved device names
+  are refused, and symlinks, reparse points and case-colliding paths are rejected.
+- Tool execution failures use MCP `isError: true`; protocol failures use JSON-RPC errors.
 
-## 13. Acceptance tests
+## 16. Compatibility and naming
 
-- Create, read, list, replace and delete documents across multiple collections.
-- List returns entry summaries and paginates lexically; a corrupt entry appears in `errors` rather
-  than breaking the page or disappearing silently.
-- List collection pages enforce the lower 50/200 read-and-hash limits.
-- CAS: omitted `expected_revision` overwrites; `null` creates only; a matching revision succeeds;
-  stale or missing revisions fail without changing the file.
-- Every successful mutation creates exactly one Git commit before success is reported.
-- `history` filters by collection/key, rejects key without collection, returns empty for an unborn
-  HEAD, and remains queryable after deletion.
-- `get(commit=...)` returns the historical document, rejects malformed or unknown commits, returns
-  `null` for a valid commit without the document, and enforces the size limit.
-- `list`, `get` and `history` work while a write-blocking Git marker exists.
-- Deleted entries remain readable through history and return `null` from current `get`.
-- A v1 store with `dm/` or `ch/` fails with a clear compatibility error.
-- Invalid names, TTL-style arguments, reserved device names, case collisions, non-JSON data,
-  duplicate YAML keys, aliases/anchors/tags, symlinks and reparse points are rejected.
-- Concurrent writers to one key produce one success and stale conflicts, never lost updates or
-  partial files.
-- Git interruption, commit failure and recovery follow the v1 guarantees.
-- The server works from a worktree subdirectory, with a parent Git repository, and with inherited
-  `GIT_*` environment variables.
-- MCP clients negotiate `2024-11-05`, `2025-03-26` and `2025-06-18` correctly.
-- A plain Git folder is documented as the simpler alternative when CAS, validation and MCP access
-  are unnecessary.
+The name `pidges` is retained. This is a clean v2.0.0 redesign with no existing users to migrate.
+v2 expects a fresh store and provides no migration command.
 
-## 14. Open decisions
+- A store containing v1 `dm/`, `ch/`, `kb/` or `.kb.lock` is rejected with a clear compatibility
+  error.
+- `post`, `read`, `wait`, TTLs and path roots are removed from the tool surface.
+- Client instructions, README, skills and examples must be updated together.
 
-1. **History pagination:** is a limit-only `history` sufficient, or should it take an opaque
-   cursor?
-2. **Historical reads:** keep `get(commit=...)`, or return history metadata only?
-3. **List shape:** one tool that switches between collections and entries, or split into
-   `list_collections` and `list_entries`?
+## 17. Benchmark gate and acceptance tests
 
-## 15. Summary
+The vault must prove its value before shipping. This is a kill switch, not a marketing exercise.
 
-v2 is a small, Git-required, MCP-native document store with five tools and one namespace. It exists
-to complement Herdr, not to imitate it. Herdr owns live coordination; `pidges` owns durable
-knowledge, compare-and-swap updates and history. If a plain Git folder is sufficient, use that
-instead. The server is justified only by cross-client MCP access, safe concurrent writes and the
-small amount of structure and auditability that a shared knowledge base needs.
+### Corpus
+
+- 200 realistic memories:
+  - 40 active replacement memories plus 40 superseded predecessors (40 pairs);
+  - 20 deprecated notes;
+  - 100 other active memories: 40 cross-repo gotchas, 30 decisions and 30
+    environment/tooling facts;
+  - memories distributed across `global` and four `repo-*` collections.
+- 40 queries:
+  - 10 exact identifiers or error strings;
+  - 10 current-truth queries that hit superseded pairs;
+  - 10 multi-word conceptual or tag queries;
+  - 10 scoped repository-onboarding queries.
+
+### Baselines and pass criteria
+
+Compare with `rg` under the same `max_chars = 4000` budget:
+
+- **Naive rg:** `rg` over the vault, files ranked by match count and path.
+  - At least +20 percentage points Precision@5.
+  - 0% superseded or deprecated leakage in default recall.
+- **Disciplined folder:** `rg --glob '!archive/**'` with superseded and deprecated notes moved to
+  `archive/`.
+  - At least +10 percentage points Precision@5 and Recall@5.
+- **One-shot sufficiency:** at least 85% of queries answered within 2,000 characters without a
+  follow-up `get`.
+- **Overlap advice:** at least 80% Recall@3 on 40 duplicate/replacement pairs and at most 15%
+  false-positive warnings on 40 unrelated writes.
+- **Latency:** warm cold start under 50 ms; recall over 1,000 records under 15 ms p95 with zero Git
+  spawns; full rebuild under 300 ms.
+- **Dogfood:** use the MVP across at least two agent harnesses for 14 days. If it has fewer than
+  about 20 genuinely useful memories or recall is not called, stop and keep a plain Git folder.
+
+If any mandatory criterion fails, v2 does not ship.
+
+### Functional tests
+
+- `remember` create, update, full replace, CAS conflicts, data round-trip and supersession.
+- Atomic supersede writes both records in one commit and leaves no half-state on in-process failure.
+- `recall` ranking, filters, scoped browse, stale warnings, `corrupt_count`, `index_stale` and
+  character budget.
+- `get` current records including superseded and deprecated; missing returns null.
+- `forget` deprecate, delete, reason persistence, idempotency and revision guards.
+- `list` summaries, errors for corrupt files and lexical pagination.
+- Index rebuild, Git/index divergence, corrupt SQLite, commit failure and recovery.
+- FTS5 query escaping for `C++`, `foo-bar`, `a:b`, `NOT` and unbalanced quotes.
+- Ten concurrent writers and readers on Windows with no lost commits or `SQLITE_BUSY` failures.
+- V1 layouts rejected; symlinks, reparse points, reserved names and case collisions rejected.
+- A plain Git folder is documented as the simpler alternative when the benchmark value is absent.
+
+## 18. Open decisions
+
+1. **Exact BM25 weights and stale threshold tuning** should come from the benchmark, not design-time
+   guesses.
+2. **`history` and `get(commit=...)`** are deferred to v2.1 if the MVP passes; Git remains the
+   human audit path in the meantime.
+3. **Docs indexing** is deferred; it must be re-evaluated only if users report that an empty vault is
+   the reason they do not adopt it.
+4. **Embeddings** are deferred until lexical recall misses are demonstrated on real queries.
+
+## 19. Summary
+
+v2 is a five-tool shared memory vault: canonical Markdown plus Git, a disposable SQLite FTS5 index,
+ranked and budgeted recall, explicit lifecycle and atomic supersession, and advisory overlap checks.
+
+It is not a message bus, task board, document search engine or knowledge graph. Herdr owns live
+coordination; a plain Git folder owns simplicity and unrestricted file access. `pidges` earns its
+place only if it clears the benchmark and dogfood gates and becomes part of daily multi-harness
+work.
