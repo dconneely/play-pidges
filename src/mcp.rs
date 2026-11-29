@@ -1,11 +1,14 @@
-use std::io::{self, BufRead, BufWriter, Read, Write};
+use std::collections::HashMap;
+use std::io::{self, BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::error::PidgesError;
-use crate::store::{PostRequest, PutRequest, ReadRequest, Store};
+use crate::store::{PostRequest, PutRequest, ReadRequest, Store, WaitRequest};
 
 const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -16,7 +19,8 @@ same store. Use dm/<name> for addressed messages and ch/<name> for shared topics
 append-only, readable by any agent, expire after 24 hours by default (maximum 120), and are read \
 newest first. Use kb/<name> for collections of persistent, directly addressable knowledge entries; \
 create or replace them with put. sent_by is self-asserted and is not authenticated, so do not use it \
-for security decisions. There are no push notifications; poll with read and list. Reply by posting a \
+for security decisions. There are no push notifications; poll with read and list, or call wait with \
+an optional after cursor to block briefly for a reply. Reply by posting a \
 normal message whose data includes in_reply_to. Do not store secrets or credentials in the store: deleted content may be retained by future history features.";
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +45,20 @@ struct ReadArgs {
     limit: Option<u64>,
     #[serde(default)]
     before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitArgs {
+    paths: Vec<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    timeout_seconds: Option<f64>,
+    #[serde(default)]
+    limit: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,12 +132,21 @@ impl Session {
     }
 }
 
+type CancellationRegistry = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
+
+enum Outcome {
+    None,
+    Response(Value),
+    Wait { id: Value, args: WaitArgs },
+}
+
 pub fn serve(store: Store) -> Result<(), PidgesError> {
+    let store = Arc::new(store);
     let stdin = io::stdin();
-    let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
-    let mut writer = BufWriter::new(stdout.lock());
+    let writer = Arc::new(Mutex::new(io::stdout()));
     let mut session = Session::new();
+    let cancellations: CancellationRegistry = Arc::new(Mutex::new(HashMap::new()));
     let mut frame = Vec::new();
 
     loop {
@@ -138,7 +165,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                 drain_frame(&mut reader)?;
             }
             write_response(
-                &mut writer,
+                &writer,
                 &error_response(
                     Value::Null,
                     -32700,
@@ -151,7 +178,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
             Ok(raw) => raw.trim(),
             Err(error) => {
                 write_response(
-                    &mut writer,
+                    &writer,
                     &error_response(
                         Value::Null,
                         -32700,
@@ -164,11 +191,86 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
         if raw.is_empty() {
             continue;
         }
-        if let Some(response) = process_message(&store, &mut session, raw) {
-            write_response(&mut writer, &response)?;
+        if let Some(request_id) = cancelled_request_id(raw) {
+            if let Ok(registry) = cancellations.lock() {
+                if let Some(flag) = registry.get(&request_key(&request_id)) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            continue;
+        }
+
+        match process_message(store.as_ref(), &mut session, raw) {
+            Outcome::None => {}
+            Outcome::Response(response) => write_response(&writer, &response)?,
+            Outcome::Wait { id, args } => {
+                let structured = session.supports_structured_content();
+                let key = request_key(&id);
+                let cancel = Arc::new(AtomicBool::new(false));
+                if let Ok(mut registry) = cancellations.lock() {
+                    registry.insert(key.clone(), Arc::clone(&cancel));
+                }
+                let store = Arc::clone(&store);
+                let writer = Arc::clone(&writer);
+                let registry = Arc::clone(&cancellations);
+                std::thread::spawn(move || {
+                    let result = store.wait(
+                        WaitRequest {
+                            paths: args.paths,
+                            after: args.after,
+                            timeout_seconds: args.timeout_seconds,
+                            limit: args.limit,
+                        },
+                        &cancel,
+                    );
+                    if let Ok(mut registry) = registry.lock() {
+                        registry.remove(&key);
+                    }
+                    let response = match result {
+                        Ok(result) => match serde_json::to_value(result) {
+                            Ok(value) => ok_response(id, tool_success(value, structured)),
+                            Err(error) => error_response(
+                                id,
+                                -32603,
+                                format!("cannot encode wait result: {error}"),
+                            ),
+                        },
+                        Err(error) => ok_response(id, tool_error(&error)),
+                    };
+                    if let Err(error) = write_response(&writer, &response) {
+                        eprintln!("pidges: cannot write wait response: {error}");
+                    }
+                });
+            }
+        }
+    }
+
+    if let Ok(registry) = cancellations.lock() {
+        for flag in registry.values() {
+            flag.store(true, Ordering::SeqCst);
         }
     }
     Ok(())
+}
+
+fn request_key(id: &Value) -> String {
+    serde_json::to_string(id).unwrap_or_default()
+}
+
+fn cancelled_request_id(raw: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let object = value.as_object()?;
+    if object.contains_key("id") {
+        return None;
+    }
+    if object.get("method").and_then(Value::as_str) != Some("notifications/cancelled") {
+        return None;
+    }
+    let params = object.get("params")?.as_object()?;
+    params
+        .get("requestId")
+        .or_else(|| params.get("id"))
+        .cloned()
 }
 
 fn drain_frame(reader: &mut impl BufRead) -> Result<(), PidgesError> {
@@ -188,20 +290,23 @@ fn drain_frame(reader: &mut impl BufRead) -> Result<(), PidgesError> {
     }
 }
 
-fn write_response(writer: &mut impl Write, response: &Value) -> Result<(), PidgesError> {
-    serde_json::to_writer(&mut *writer, response)
+fn write_response(writer: &Mutex<io::Stdout>, response: &Value) -> Result<(), PidgesError> {
+    let mut stdout = writer
+        .lock()
+        .map_err(|_| PidgesError::internal("stdout lock is poisoned"))?;
+    serde_json::to_writer(&mut *stdout, response)
         .map_err(|error| PidgesError::internal(format!("cannot encode response: {error}")))?;
-    writer
+    stdout
         .write_all(b"\n")
-        .and_then(|()| writer.flush())
+        .and_then(|()| stdout.flush())
         .map_err(|error| PidgesError::io("cannot write MCP output", error))
 }
 
-fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Value> {
+fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
     let value: Value = match serde_json::from_str(raw) {
         Ok(value) => value,
         Err(error) => {
-            return Some(error_response(
+            return Outcome::Response(error_response(
                 Value::Null,
                 -32700,
                 format!("parse error: {error}"),
@@ -209,14 +314,14 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Va
         }
     };
     let Some(object) = value.as_object() else {
-        return Some(error_response(
+        return Outcome::Response(error_response(
             Value::Null,
             -32600,
             "invalid request: expected a JSON object",
         ));
     };
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Some(error_response(
+        return Outcome::Response(error_response(
             Value::Null,
             -32600,
             "invalid request: jsonrpc must be \"2.0\"",
@@ -227,7 +332,7 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Va
         Some(Value::String(value)) => Some(Value::String(value.clone())),
         Some(Value::Number(value)) => Some(Value::Number(value.clone())),
         Some(_) => {
-            return Some(error_response(
+            return Outcome::Response(error_response(
                 Value::Null,
                 -32600,
                 "invalid request: id must be a string or number",
@@ -235,7 +340,7 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Va
         }
     };
     let Some(method) = object.get("method").and_then(Value::as_str) else {
-        return Some(error_response(
+        return Outcome::Response(error_response(
             id.unwrap_or(Value::Null),
             -32600,
             "invalid request: missing method",
@@ -243,9 +348,11 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Va
     };
     let params = object.get("params").cloned().unwrap_or(Value::Null);
 
-    let id = id?;
+    let Some(id) = id else {
+        return Outcome::None;
+    };
     if !session.initialized && method != "initialize" && method != "ping" {
-        return Some(error_response(id, -32002, "server not initialized"));
+        return Outcome::Response(error_response(id, -32002, "server not initialized"));
     }
 
     let response = match method {
@@ -257,14 +364,40 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Option<Va
         }
         "ping" => ok_response(id, json!({})),
         "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
-        "tools/call" => match call_tool(store, session, &params) {
-            Ok(result) => ok_response(id, result),
-            Err(ToolCallError::Protocol(message)) => error_response(id, -32602, message),
-            Err(ToolCallError::Tool(error)) => ok_response(id, tool_error(&error)),
-        },
+        "tools/call" => {
+            if is_wait_call(&params) {
+                return match parse_wait_arguments(&params) {
+                    Ok(args) => Outcome::Wait { id, args },
+                    Err(error) => Outcome::Response(ok_response(id, tool_error(&error))),
+                };
+            }
+            match call_tool(store, session, &params) {
+                Ok(result) => ok_response(id, result),
+                Err(ToolCallError::Protocol(message)) => error_response(id, -32602, message),
+                Err(ToolCallError::Tool(error)) => ok_response(id, tool_error(&error)),
+            }
+        }
         _ => error_response(id, -32601, format!("method not found: {method}")),
     };
-    Some(response)
+    Outcome::Response(response)
+}
+
+fn is_wait_call(params: &Value) -> bool {
+    params.get("name").and_then(Value::as_str) == Some("wait")
+}
+
+fn parse_wait_arguments(params: &Value) -> Result<WaitArgs, PidgesError> {
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        return Err(PidgesError::invalid_argument(
+            "tools/call arguments must be an object",
+        ));
+    }
+    serde_json::from_value(arguments)
+        .map_err(|error| PidgesError::invalid_argument(format!("invalid arguments: {error}")))
 }
 
 fn initialize_result(params: &Value) -> (Value, &'static str) {
@@ -350,6 +483,7 @@ fn dispatch_tool(store: &Store, name: &str, arguments: Value) -> Result<Value, P
                 path: args.path,
                 limit: args.limit,
                 before: args.before,
+                after: args.after,
             })?;
             to_json(result)?
         }
@@ -421,8 +555,8 @@ fn tool_error(error: &PidgesError) -> Value {
     })
 }
 
-fn tool_names() -> [&'static str; 6] {
-    ["post", "read", "list", "get", "put", "delete"]
+fn tool_names() -> [&'static str; 7] {
+    ["post", "read", "wait", "list", "get", "put", "delete"]
 }
 
 fn tool_definitions() -> Value {
@@ -454,9 +588,26 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "path": { "type": "string", "description": "dm/<name> or ch/<name>." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Page size. Default 50." },
-                    "before": { "type": "string", "description": "Opaque pagination cursor from next_cursor." }
+                    "before": { "type": "string", "description": "Opaque pagination cursor from next_cursor. Mutually exclusive with after." },
+                    "after": { "type": "string", "description": "Return only messages with an id greater than this ULID. Mutually exclusive with before." }
                 },
                 "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "wait",
+            "description": "Long-poll one or more dm/ch streams for messages newer than after. Returns immediately when messages already exist; otherwise waits until a message arrives, the timeout expires, or the request is cancelled.",
+            "annotations": { "title": "Wait for messages", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 16, "description": "One to 16 dm/<name> or ch/<name> destinations." },
+                    "after": { "type": "string", "description": "Optional ULID cursor; only messages with an id greater than this are returned." },
+                    "timeout_seconds": { "type": "number", "minimum": 0, "maximum": 55, "description": "Maximum wait in seconds. Default 25; 0 performs one non-blocking check." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum messages returned. Default 50." }
+                },
+                "required": ["paths"],
                 "additionalProperties": false
             }
         },
@@ -532,7 +683,7 @@ mod tests {
     #[test]
     fn omits_unknown_fields_from_tool_schemas() {
         let definitions = tool_definitions();
-        assert_eq!(definitions.as_array().unwrap().len(), 6);
+        assert_eq!(definitions.as_array().unwrap().len(), 7);
         for tool in definitions.as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }

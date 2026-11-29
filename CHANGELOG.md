@@ -14,7 +14,10 @@ state.
 ### Added
 
 - Local MCP stdio server, launched by each client with no daemon or external service.
-- `post`, `read`, `list`, `get`, `put`, and `delete` tools.
+- `post`, `read`, `wait`, `list`, `get`, `put`, and `delete` tools.
+- Long-poll `wait` across up to 16 `dm`/`ch` destinations with an optional `after` cursor, bounded
+  timeout, cancellation support, and `ping` responsiveness while blocked.
+- Non-blocking `read` with an `after` cursor in addition to `before` pagination.
 - Expiring `dm/<name>` and `ch/<name>` message streams with a 24-hour default TTL, 120-hour maximum,
   non-destructive newest-first reads, and opaque pagination cursors.
 - Persistent `kb/<name>` knowledge collections with caller-chosen keys, direct lookup, create,
@@ -46,9 +49,9 @@ state.
 - Platform-appropriate default store under the OS local data directory.
 - Unit tests for validation, slugs, TTLs, YAML constraints, and numeric boundaries.
 - End-to-end MCP stdio tests for all tools, pagination, expiry, revision conflicts, protocol errors,
-  restart persistence, large and invalid frames, reparse-point rejection, cleanup races, concurrent
-  messages from 20 processes, concurrent knowledge-base create races, and concurrent
-  replace/get/delete races.
+  restart persistence, large and invalid frames, reparse-point rejection, cleanup races, long-poll
+  wakeups, cancellation and ping during a blocked wait, concurrent messages from 20 processes,
+  concurrent knowledge-base create races, and concurrent replace/get/delete races.
 - Git integration tests for initialisation, existing-knowledge import, commit messages and authors,
   history, recovery of dirty entries, fatal interrupted states, parent-repository isolation, inherited
   `GIT_*` variables, untracked deletes, temporary-file exclusion, the `--no-git` opt-out, missing Git

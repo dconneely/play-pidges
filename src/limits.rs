@@ -2,6 +2,8 @@ use serde_json::Value;
 
 use crate::error::PidgesError;
 
+use std::time::Duration;
+
 pub const MAX_NAME_LEN: usize = 64;
 pub const MAX_SUBJECT_CHARS: usize = 256;
 pub const MESSAGE_BODY_LIMIT: usize = 64 * 1024;
@@ -14,6 +16,9 @@ pub const DEFAULT_READ_LIMIT: usize = 50;
 pub const MAX_READ_LIMIT: usize = 200;
 pub const DEFAULT_LIST_LIMIT: usize = 100;
 pub const MAX_LIST_LIMIT: usize = 1000;
+pub const DEFAULT_WAIT_TIMEOUT_SECS: f64 = 25.0;
+pub const MAX_WAIT_TIMEOUT_SECS: f64 = 55.0;
+pub const MAX_WAIT_PATHS: usize = 16;
 pub const DEFAULT_TTL_HOURS: f64 = 24.0;
 pub const MAX_TTL_HOURS: f64 = 120.0;
 
@@ -92,6 +97,16 @@ pub fn page_limit(
         ))),
         Some(value) => Ok(value as usize),
     }
+}
+
+pub fn wait_timeout(requested: Option<f64>) -> Result<Duration, PidgesError> {
+    let seconds = requested.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS);
+    if !seconds.is_finite() || !(0.0..=MAX_WAIT_TIMEOUT_SECS).contains(&seconds) {
+        return Err(PidgesError::invalid_argument(format!(
+            "timeout_seconds must be between 0 and {MAX_WAIT_TIMEOUT_SECS}; got {seconds}"
+        )));
+    }
+    Ok(Duration::from_secs_f64(seconds))
 }
 
 /// Checks a rendered Markdown document before it is published, so writes cannot

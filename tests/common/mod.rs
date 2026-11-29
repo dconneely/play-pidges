@@ -122,6 +122,11 @@ impl Server {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send_request(method, params);
+        self.read_until_id(&id)
+    }
+
+    pub fn send_request(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = json!(self.next_id);
         self.send(json!({
@@ -130,12 +135,20 @@ impl Server {
             "method": method,
             "params": params
         }));
+        id
+    }
+
+    pub fn read_until_id(&mut self, id: &Value) -> Value {
         loop {
             let response = self.read_response();
-            if response.get("id") == Some(&id) {
+            if response.get("id") == Some(id) {
                 return response;
             }
         }
+    }
+
+    pub fn cancel_request(&mut self, id: &Value) {
+        self.notify("notifications/cancelled", json!({ "requestId": id }));
     }
 
     pub fn call_raw(&mut self, tool: &str, arguments: Value) -> Value {

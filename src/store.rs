@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use fs4::fs_std::FileExt;
@@ -18,7 +20,7 @@ use crate::fsutil::is_link_like;
 use crate::git::GitKb;
 use crate::limits::{
     self, DEFAULT_LIST_LIMIT, DEFAULT_READ_LIMIT, FILE_SIZE_LIMIT, KB_BODY_LIMIT, MAX_LIST_LIMIT,
-    MAX_READ_LIMIT, MESSAGE_BODY_LIMIT,
+    MAX_READ_LIMIT, MAX_WAIT_PATHS, MESSAGE_BODY_LIMIT,
 };
 use crate::names;
 use crate::time;
@@ -49,6 +51,23 @@ pub struct ReadRequest {
     pub path: String,
     pub limit: Option<u64>,
     pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WaitRequest {
+    pub paths: Vec<String>,
+    pub after: Option<String>,
+    pub timeout_seconds: Option<f64>,
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitResult {
+    pub messages: Vec<Message>,
+    pub cursor: Option<String>,
+    pub timed_out: bool,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -446,8 +465,21 @@ impl Store {
     pub fn read(&self, request: ReadRequest) -> Result<ReadResult, PidgesError> {
         let (root, destination) = names::parse_stream_path(&request.path)?;
         let limit = limits::page_limit(request.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)?;
+        if request.before.is_some() && request.after.is_some() {
+            return Err(PidgesError::invalid_argument(
+                "before and after are mutually exclusive",
+            ));
+        }
         let before = request
             .before
+            .as_deref()
+            .map(|value| {
+                names::canonical_ulid(value)
+                    .map_err(|error| PidgesError::invalid_argument(error.message))
+            })
+            .transpose()?;
+        let after = request
+            .after
             .as_deref()
             .map(|value| {
                 names::canonical_ulid(value)
@@ -467,6 +499,9 @@ impl Store {
         candidates.sort_by(|left, right| right.0.cmp(&left.0));
         if let Some(before) = &before {
             candidates.retain(|(id, _)| id < before);
+        }
+        if let Some(after) = &after {
+            candidates.retain(|(id, _)| id > after);
         }
 
         let mut messages = Vec::new();
@@ -503,6 +538,86 @@ impl Store {
             messages,
             next_cursor,
         })
+    }
+
+    /// Long-poll one or more streams until a matching message arrives, the
+    /// timeout expires, or the caller cancels.
+    pub fn wait(
+        &self,
+        request: WaitRequest,
+        cancelled: &AtomicBool,
+    ) -> Result<WaitResult, PidgesError> {
+        if request.paths.is_empty() || request.paths.len() > MAX_WAIT_PATHS {
+            return Err(PidgesError::invalid_argument(format!(
+                "paths must contain between 1 and {MAX_WAIT_PATHS} destinations"
+            )));
+        }
+        let mut paths = BTreeSet::new();
+        for path in &request.paths {
+            let (root, destination) = names::parse_stream_path(path)?;
+            paths.insert(format!("{root}/{destination}"));
+        }
+        let limit = limits::page_limit(request.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)?;
+        let timeout = limits::wait_timeout(request.timeout_seconds)?;
+        let after = request
+            .after
+            .as_deref()
+            .map(|value| {
+                names::canonical_ulid(value)
+                    .map_err(|error| PidgesError::invalid_argument(error.message))
+            })
+            .transpose()?;
+        let deadline = Instant::now() + timeout;
+
+        loop {
+            if cancelled.load(Ordering::SeqCst) {
+                return Ok(WaitResult {
+                    messages: Vec::new(),
+                    cursor: after.clone(),
+                    timed_out: false,
+                    cancelled: true,
+                });
+            }
+
+            let mut messages = Vec::new();
+            for path in &paths {
+                let result = self.read(ReadRequest {
+                    path: path.clone(),
+                    limit: Some(limit as u64),
+                    before: None,
+                    after: after.clone(),
+                })?;
+                messages.extend(result.messages);
+            }
+            messages.sort_by(|left, right| right.id.cmp(&left.id));
+            messages.truncate(limit);
+            if !messages.is_empty() {
+                let cursor = messages
+                    .iter()
+                    .map(|message| &message.id)
+                    .max()
+                    .cloned()
+                    .or_else(|| after.clone());
+                return Ok(WaitResult {
+                    messages,
+                    cursor,
+                    timed_out: false,
+                    cancelled: false,
+                });
+            }
+
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(WaitResult {
+                    messages: Vec::new(),
+                    cursor: after.clone(),
+                    timed_out: true,
+                    cancelled: false,
+                });
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(Duration::from_millis(200)));
+        }
     }
 
     pub fn get(&self, reference: &str) -> Result<Option<Value>, PidgesError> {

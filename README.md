@@ -79,8 +79,9 @@ OpenCode (`opencode.json`):
 }
 ```
 
-Every client that should share messages and knowledge must use the same `--store` directory. Tools
-are polled; there are no subscriptions or push notifications.
+Every client that should share messages and knowledge must use the same `--store` directory. There are
+no subscriptions or push notifications. Poll with `read`/`list`, or call `wait` to long-poll for a
+reply without spending turns on repeated reads.
 
 ## Tools
 
@@ -127,6 +128,62 @@ Read a stream newest first without removing messages. Expired messages are omitt
 
 Returns `{ "messages": [...], "next_cursor": "..." | null }`. `before` is opaque to callers; pass the
 previous response's `next_cursor`.
+
+Use `after` instead of `before` to read only messages newer than a known cursor:
+
+```json
+{ "path": "dm/copilot", "after": "01K..." }
+```
+
+`before` and `after` are mutually exclusive.
+
+### `wait`
+
+Long-poll one or more streams for new messages. This is the portable, daemonless way to wait for a
+reply; no identity registration or push channel is needed.
+
+```json
+{
+  "paths": ["dm/copilot", "ch/architecture"],
+  "after": "01K...",
+  "timeout_seconds": 25,
+  "limit": 50
+}
+```
+
+- `paths` must contain 1-16 `dm/<name>` or `ch/<name>` destinations; `kb` is rejected.
+- `after` is an optional ULID cursor. Messages with an id greater than it are returned.
+- `timeout_seconds` defaults to 25 and is capped at 55, below common 60-second MCP tool timeouts.
+  `0` performs one non-blocking check.
+- `limit` defaults to 50 and is capped at 200.
+
+Returns:
+
+```json
+{
+  "messages": [ ... ],
+  "cursor": "01K...",
+  "timed_out": false,
+  "cancelled": false
+}
+```
+
+`wait` returns immediately when matching messages already exist, so an agent can post a message, take
+its id, and call `wait` with `after` set to that id without a lost-wakeup race. It polls the watched
+directories roughly every 200 ms and does not create missing destinations. `cursor` is the highest
+returned ULID, or the echoed `after` value when no message was seen. A cancelled wait returns
+`cancelled: true`; a timeout returns `timed_out: true`.
+
+`notifications/cancelled` cancels an in-flight wait, and `ping` continues to work while a wait is
+blocked.
+
+### Delivery model
+
+The core remains asynchronous. Long-polling with `wait` works with every MCP client and avoids
+pretending that self-asserted `sent_by` values are authenticated identities. A Herdr-style wake-up
+bridge could be built as a separate optional companion process, not inside `pidges`: it would need a
+name-to-pane mapping and should send only a fixed, content-free hint such as "check pidges dm/<name>"
+rather than forwarding untrusted message text into an agent prompt.
 
 ### `list`
 
@@ -363,9 +420,10 @@ cargo test
 ```
 
 The suite includes unit tests for path validation, slugs, TTLs, YAML round-trips and restrictions,
-plus end-to-end MCP stdio tests covering all six tools, pagination, expiry, revision conflicts,
+plus end-to-end MCP stdio tests covering all seven tools, pagination, expiry, revision conflicts,
 protocol negotiation and errors, restart persistence, symlink and reparse-point rejection, cleanup
-races, oversized and invalid frames, concurrent posts from 20 separate processes, and concurrent
-knowledge-base races. Git integration tests cover initialisation, imports, commits, authors, history,
-recovery, fatal states, parent-repository isolation, inherited `GIT_*` variables, untracked deletes,
-and concurrent Git-enabled writes.
+races, oversized and invalid frames, long-poll wakeups, cancellation and ping during a blocked wait,
+concurrent posts from 20 separate processes, and concurrent knowledge-base races. Git integration
+tests cover initialisation, imports, commits, authors, history, recovery, fatal states,
+parent-repository isolation, inherited `GIT_*` variables, untracked deletes, and concurrent
+Git-enabled writes.

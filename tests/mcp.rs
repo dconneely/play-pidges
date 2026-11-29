@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use common::{error_code, payload, Server};
 use serde_json::{json, Value};
@@ -69,7 +70,7 @@ fn initialize_and_list_tools() {
         .collect();
     assert_eq!(
         names,
-        ["post", "read", "list", "get", "put", "delete"]
+        ["post", "read", "wait", "list", "get", "put", "delete"]
             .into_iter()
             .collect()
     );
@@ -1003,6 +1004,188 @@ fn delete_revision_guards() {
         json!({ "ref": "kb/delete/missing", "expected_revision": revision }),
     );
     assert_eq!(missing["deleted"], false);
+}
+
+#[test]
+fn read_after_and_wait_immediate() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let first = server.call("post", post_args("ch/wait-test", "agent", "First"));
+    let second = server.call("post", post_args("ch/wait-test", "agent", "Second"));
+    let read = server.call("read", json!({"path": "ch/wait-test"}));
+    let ids = message_ids(&read);
+    assert_eq!(ids.len(), 2);
+    let oldest = ids.last().unwrap().clone();
+    let newest = ids.first().unwrap().clone();
+
+    let after = server.call("read", json!({"path": "ch/wait-test", "after": oldest}));
+    assert_eq!(message_ids(&after), vec![newest.clone()]);
+
+    let both = server.call_error(
+        "read",
+        json!({"path": "ch/wait-test", "before": oldest, "after": newest}),
+    );
+    assert_eq!(error_code(&both), "invalid_argument");
+
+    let wait = server.call(
+        "wait",
+        json!({"paths": ["ch/wait-test"], "after": oldest, "timeout_seconds": 0}),
+    );
+    assert_eq!(wait["timed_out"], false);
+    assert_eq!(wait["cancelled"], false);
+    assert_eq!(message_ids(&wait), vec![newest.clone()]);
+    assert_eq!(wait["cursor"], newest);
+    assert_eq!(first["id"].as_str().unwrap().len(), 26);
+    assert_eq!(second["id"].as_str().unwrap().len(), 26);
+
+    let empty = server.call(
+        "wait",
+        json!({"paths": ["ch/wait-empty"], "timeout_seconds": 0}),
+    );
+    assert_eq!(empty["messages"], json!([]));
+    assert_eq!(empty["timed_out"], true);
+    assert_eq!(empty["cancelled"], false);
+    assert_eq!(empty["cursor"], Value::Null);
+}
+
+#[test]
+fn wait_blocks_for_a_message_across_paths() {
+    let (_dir, store) = temp_store();
+    let mut waiter = Server::start(&store);
+    let mut poster = Server::start(&store);
+    let wait_id = waiter.send_request(
+        "tools/call",
+        json!({
+            "name": "wait",
+            "arguments": {
+                "paths": ["dm/waiter", "ch/new"],
+                "timeout_seconds": 5
+            }
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let posted = poster.call("post", post_args("ch/new", "poster", "Wake up"));
+    let response = waiter.read_until_id(&wait_id);
+    assert!(response.get("error").is_none(), "{response}");
+    let result = payload(&response["result"]);
+    assert_eq!(result["timed_out"], false);
+    assert_eq!(result["cancelled"], false);
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(result["messages"][0]["ref"], posted["ref"]);
+    assert_eq!(result["cursor"], posted["id"]);
+}
+
+#[test]
+fn wait_timeout_and_validation() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+
+    let timeout = server.call("wait", json!({"paths": ["dm/never"], "timeout_seconds": 0}));
+    assert_eq!(timeout["messages"], json!([]));
+    assert_eq!(timeout["timed_out"], true);
+
+    let cases = [
+        json!({"paths": []}),
+        json!({"paths": ["kb/java"]}),
+        json!({"paths": ["dm/x"], "timeout_seconds": 56}),
+        json!({"paths": ["dm/x"], "timeout_seconds": -1}),
+        json!({"paths": ["dm/x"], "after": "not-a-ulid"}),
+        json!({"paths": ["dm/x"], "limit": 0}),
+        json!({"paths": ["dm/x"], "limit": 201}),
+    ];
+    for arguments in cases {
+        let error = server.call_error("wait", arguments.clone());
+        let code = error_code(&error);
+        assert!(
+            code == "invalid_argument" || code == "invalid_path",
+            "unexpected {code} for {arguments}"
+        );
+    }
+
+    let paths: Vec<String> = (0..17).map(|index| format!("dm/x-{index}")).collect();
+    let error = server.call_error("wait", json!({"paths": paths}));
+    assert_eq!(error_code(&error), "invalid_argument");
+}
+
+#[test]
+fn wait_can_be_cancelled_and_ping_still_answers() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let wait_id = server.send_request(
+        "tools/call",
+        json!({
+            "name": "wait",
+            "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
+        }),
+    );
+    let ping_id = server.send_request("ping", json!({}));
+    let ping = server.read_until_id(&ping_id);
+    assert_eq!(ping["result"], json!({}));
+
+    server.cancel_request(&wait_id);
+    let response = server.read_until_id(&wait_id);
+    assert!(response.get("error").is_none(), "{response}");
+    let result = payload(&response["result"]);
+    assert_eq!(result["cancelled"], true);
+    assert_eq!(result["timed_out"], false);
+    assert_eq!(result["messages"], json!([]));
+}
+
+#[test]
+fn wait_ignores_expired_messages() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let message = server.call(
+        "post",
+        json!({
+            "path": "dm/expired",
+            "sent_by": "agent",
+            "subject": "Expired",
+            "ttl_hours": 1
+        }),
+    );
+    let id = message["id"].as_str().unwrap();
+    let path = message_file(&store, "dm", "expired", id);
+    let content = fs::read_to_string(&path).unwrap();
+    let old = format!(
+        "expires_at: \"{}\"",
+        message["expires_at"].as_str().unwrap()
+    );
+    fs::write(
+        &path,
+        content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
+    )
+    .unwrap();
+
+    let result = server.call(
+        "wait",
+        json!({"paths": ["dm/expired"], "timeout_seconds": 0}),
+    );
+    assert_eq!(result["messages"], json!([]));
+    assert_eq!(result["timed_out"], true);
+}
+
+#[test]
+fn wait_limit_and_multiple_paths() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    server.call("post", post_args("ch/wait-a", "agent", "A1"));
+    server.call("post", post_args("ch/wait-a", "agent", "A2"));
+    server.call("post", post_args("ch/wait-b", "agent", "B1"));
+
+    let result = server.call(
+        "wait",
+        json!({
+            "paths": ["ch/wait-a", "ch/wait-b"],
+            "timeout_seconds": 0,
+            "limit": 2
+        }),
+    );
+    assert_eq!(result["timed_out"], false);
+    let messages = result["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0]["id"].as_str().unwrap() > messages[1]["id"].as_str().unwrap());
+    assert_eq!(result["cursor"], messages[0]["id"]);
 }
 
 #[test]
