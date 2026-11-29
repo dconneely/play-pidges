@@ -170,7 +170,7 @@ A first useful seed is:
   "kind": "fact",
   "body": "Every MCP client must launch pidges with --store C:\\Users\\<you>\\AppData\\Local\\pidges. Git is required and the index is disposable.",
   "tags": ["topic/pidges", "env/windows"],
-  "sources": ["path:docs/pidges-v2-design.md"],
+  "sources": ["path:docs/spec.md"],
   "updated_by": "claude-code"
 }
 ```
@@ -184,5 +184,5 @@ A first useful seed is:
 - **`git executable is unavailable`:** install Git and ensure it is on `PATH`.
 - **A Markdown file is corrupt:** `recall.corrupt_count` and `list.errors` report it; fix or remove
   the file. The index rebuilds itself.
-- **Performance:** `2.0.0-rc.1` is a release candidate. Cold-cache recall and full rebuild are above
-  the design targets, so do not treat it as a latency-critical service yet.
+- **Performance:** `2.0.0-rc.1` is a release candidate. The benchmark's latency targets are not met,
+  so do not treat it as a latency-critical service yet.
