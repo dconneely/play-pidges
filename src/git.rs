@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+use ulid::Ulid;
 
 use crate::error::PidgesError;
 use crate::fsutil::is_link_like;
@@ -15,7 +17,6 @@ const MAX_COMMIT_SUBJECT: usize = 160;
 pub struct GitKb {
     worktree: PathBuf,
     git_dir: PathBuf,
-    store_root: PathBuf,
     hooks_dir: PathBuf,
 }
 
@@ -35,7 +36,7 @@ impl GitKb {
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let output = base_command(store_root, &worktree)
+                let output = base_env_command()
                     .args([
                         "-c",
                         "commit.gpgsign=false",
@@ -47,6 +48,7 @@ impl GitKb {
                         "--quiet",
                         "--template=",
                     ])
+                    .arg(&worktree)
                     .output()
                     .map_err(|error| PidgesError::git(format!("cannot run git init: {error}")))?;
                 if !output.status.success() {
@@ -94,7 +96,6 @@ impl GitKb {
         let git = Self {
             worktree,
             git_dir,
-            store_root: store_root.to_path_buf(),
             hooks_dir,
         };
         git.write_excludes()?;
@@ -105,8 +106,12 @@ impl GitKb {
     }
 
     fn command(&self) -> Command {
-        let mut command = base_command(&self.store_root, &self.worktree);
+        let mut command = base_env_command();
         command
+            .arg("--git-dir")
+            .arg(&self.git_dir)
+            .arg("--work-tree")
+            .arg(&self.worktree)
             .arg("-c")
             .arg("commit.gpgsign=false")
             .arg("-c")
@@ -321,6 +326,11 @@ impl GitKb {
         )
     }
 
+    pub fn is_tracked(&self, path: &str) -> Result<bool, PidgesError> {
+        let output = self.run(&["ls-files", "--error-unmatch", "--", path])?;
+        Ok(output.status.success())
+    }
+
     pub fn commit_put(
         &self,
         relative_path: &str,
@@ -362,22 +372,33 @@ impl GitKb {
         if staged.is_empty() {
             return Ok(());
         }
+        let pathspec = self.write_pathspec(&staged)?;
+        let result = self.commit_with_pathspec(message, &pathspec, author);
+        let _ = fs::remove_file(&pathspec);
+        result
+    }
 
+    fn commit_with_pathspec(
+        &self,
+        message: &str,
+        pathspec: &Path,
+        author: Option<(&str, &str)>,
+    ) -> Result<(), PidgesError> {
         let mut commit = self.command();
-        commit.args([
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "--cleanup=verbatim",
-            "--only",
-            "-F",
-            "-",
-        ]);
+        commit
+            .args([
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "--cleanup=verbatim",
+                "--only",
+                "--pathspec-from-file",
+            ])
+            .arg(pathspec)
+            .arg("--pathspec-file-nul")
+            .arg("-F")
+            .arg("-");
         apply_identity(&mut commit, author);
-        commit.arg("--");
-        for path in &staged {
-            commit.arg(path);
-        }
         commit
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -412,12 +433,34 @@ impl GitKb {
 
     /// Stages paths that still exist, stages deletions of tracked files, and
     /// returns only paths with staged changes. Missing untracked paths are
-    /// ignored because they have no history to record.
+    /// ignored because they have no history to record. Parent collection
+    /// directories are checked for reparse points before any path is staged.
     fn stage_paths(&self, paths: &[String]) -> Result<Vec<String>, PidgesError> {
         let mut existing = Vec::new();
         let mut missing = Vec::new();
         for path in paths {
-            let full = self.worktree.join(path);
+            let Some((destination, file_name)) = path.split_once('/') else {
+                continue;
+            };
+            if destination.is_empty() || file_name.is_empty() || file_name.contains('/') {
+                continue;
+            }
+            let destination_path = self.worktree.join(destination);
+            match fs::symlink_metadata(&destination_path) {
+                Ok(metadata) if is_link_like(&metadata) || !metadata.is_dir() => continue,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(path.clone());
+                    continue;
+                }
+                Err(error) => {
+                    return Err(PidgesError::git(format!(
+                        "cannot inspect {}: {error}",
+                        destination_path.display()
+                    )))
+                }
+            }
+            let full = destination_path.join(file_name);
             match fs::symlink_metadata(&full) {
                 Ok(metadata) if is_link_like(&metadata) || !metadata.is_file() => continue,
                 Ok(_) => existing.push(path.clone()),
@@ -436,59 +479,91 @@ impl GitKb {
             return Ok(Vec::new());
         }
 
-        if !existing.is_empty() {
-            let mut add = self.command();
-            add.args(["add", "--"]);
-            for path in &existing {
-                add.arg(path);
+        let mut allowed: HashSet<String> = existing.iter().cloned().collect();
+        allowed.extend(missing.iter().cloned());
+
+        let tracked = self.tracked_paths()?;
+        let mut stage = existing;
+        for path in &missing {
+            if tracked.contains(path) {
+                stage.push(path.clone());
             }
+        }
+        if !stage.is_empty() {
+            let pathspec = self.write_pathspec(&stage)?;
+            let mut add = self.command();
+            add.args(["add", "-A", "--pathspec-from-file"])
+                .arg(&pathspec)
+                .arg("--pathspec-file-nul");
             let output = add
                 .output()
-                .map_err(|error| PidgesError::git(format!("cannot run git add: {error}")))?;
+                .map_err(|error| PidgesError::git(format!("cannot run git add: {error}")));
+            let _ = fs::remove_file(&pathspec);
+            let output = output?;
             if !output.status.success() {
                 return Err(git_output_error("git add failed", &output));
             }
         }
 
-        for path in &missing {
-            if self.path_in_index(path)? {
-                let output = self.run(&["rm", "--cached", "--", path]).map_err(|error| {
-                    PidgesError::git(format!("cannot stage deletion of {path}: {error}"))
-                })?;
-                if !output.status.success() {
-                    return Err(git_output_error(
-                        &format!("cannot stage deletion of {path}"),
-                        &output,
-                    ));
+        let staged = self.staged_all_paths()?;
+        Ok(staged
+            .into_iter()
+            .filter(|path| allowed.contains(path))
+            .collect())
+    }
+
+    fn tracked_paths(&self) -> Result<HashSet<String>, PidgesError> {
+        let output = self.run_checked("git ls-files failed", &["ls-files", "-z", "--"])?;
+        Ok(parse_nul_paths(&output.stdout).into_iter().collect())
+    }
+
+    fn staged_all_paths(&self) -> Result<HashSet<String>, PidgesError> {
+        let output = self.run_checked(
+            "git diff --cached failed",
+            &["diff", "--cached", "--name-only", "-z"],
+        )?;
+        Ok(parse_nul_paths(&output.stdout).into_iter().collect())
+    }
+
+    fn write_pathspec(&self, paths: &[String]) -> Result<PathBuf, PidgesError> {
+        for _ in 0..8 {
+            let path = self.git_dir.join(format!(
+                "pidges-pathspec-{}-{}",
+                std::process::id(),
+                Ulid::new()
+            ));
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(PidgesError::git(format!(
+                        "cannot create pathspec file {}: {error}",
+                        path.display()
+                    )))
                 }
+            };
+            let mut data = Vec::new();
+            for item in paths {
+                data.extend_from_slice(item.as_bytes());
+                data.push(0);
             }
+            if let Err(error) = file.write_all(&data) {
+                drop(file);
+                let _ = fs::remove_file(&path);
+                return Err(PidgesError::git(format!(
+                    "cannot write pathspec file {}: {error}",
+                    path.display()
+                )));
+            }
+            return Ok(path);
         }
-
-        self.staged_paths(&existing, &missing)
-    }
-
-    fn path_in_index(&self, path: &str) -> Result<bool, PidgesError> {
-        let output = self.run(&["ls-files", "--error-unmatch", "--", path])?;
-        Ok(output.status.success())
-    }
-
-    fn staged_paths(
-        &self,
-        existing: &[String],
-        missing: &[String],
-    ) -> Result<Vec<String>, PidgesError> {
-        let mut diff = self.command();
-        diff.args(["diff", "--cached", "--name-only", "-z", "--"]);
-        for path in existing.iter().chain(missing.iter()) {
-            diff.arg(path);
-        }
-        let output = diff
-            .output()
-            .map_err(|error| PidgesError::git(format!("cannot run git diff: {error}")))?;
-        if !output.status.success() {
-            return Err(git_output_error("git diff --cached failed", &output));
-        }
-        Ok(parse_nul_paths(&output.stdout))
+        Err(PidgesError::git(
+            "could not allocate a Git pathspec file after 8 attempts",
+        ))
     }
 }
 
@@ -503,9 +578,8 @@ fn ensure_git_available() -> Result<(), PidgesError> {
     }
 }
 
-fn base_command(store_root: &Path, worktree: &Path) -> Command {
+fn base_env_command() -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(worktree);
     for (key, _) in std::env::vars_os() {
         let lossy = key.to_string_lossy();
         if lossy
@@ -521,7 +595,6 @@ fn base_command(store_root: &Path, worktree: &Path) -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null_device())
         .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_CEILING_DIRECTORIES", store_root)
         .env("GIT_OPTIONAL_LOCKS", "0");
     command
 }

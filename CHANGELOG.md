@@ -62,5 +62,20 @@ state.
 
 - `sent_by` is self-asserted and never used for authorisation.
 - The store rejects traversal, symlink escapes, and Windows reparse points.
-- The README documents that this is a best-effort shared store, not secure messaging, and that
-  secrets must not be stored.
+- Git recovery rejects collection-directory reparse points as well as leaf links.
+- The README documents that this is a best-effort shared store, not secure messaging, that shared
+  content is untrusted input, and that secrets must not be stored.
+
+### Fixed
+
+- Quote identifier fields so names such as `0`, `true`, `null`, `1e3` and `0x10` round-trip instead
+  of being parsed as YAML scalars.
+- Escape YAML-forbidden non-characters U+FFFE and U+FFFF.
+- Generate monotonic ULIDs within one process so same-millisecond posts keep their order.
+- Avoid creating destination directories when a mutation fails validation or a revision check.
+- Stage Git paths through NUL pathspec files, avoiding Windows command-line length limits.
+- Use explicit Git directories and worktrees instead of parent discovery.
+- Reject duplicate in-flight wait request IDs and clean up duplicate-path watches.
+- Reject `null` for `delete.expected_revision`, and return `deleted: false` for expired messages.
+- Reject case-insensitive destination directory collisions on write.
+- Release the KB OS lock before the in-process mutex, and remove the final retry sleep.

@@ -1005,6 +1005,144 @@ fn delete_revision_guards() {
         json!({ "ref": "kb/delete/missing", "expected_revision": revision }),
     );
     assert_eq!(missing["deleted"], false);
+
+    let null_revision = server.call_error(
+        "delete",
+        json!({ "ref": message["ref"], "expected_revision": null }),
+    );
+    assert_eq!(error_code(&null_revision), "invalid_argument");
+}
+
+#[test]
+fn rapid_posts_are_monotonic_within_one_process() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let first = server.call("post", post_args("ch/rapid", "agent", "First"));
+    let second = server.call("post", post_args("ch/rapid", "agent", "Second"));
+    assert!(
+        second["id"].as_str().unwrap() > first["id"].as_str().unwrap(),
+        "same-process ULIDs must be monotonic"
+    );
+    let read = server.call("read", json!({"path": "ch/rapid"}));
+    assert_eq!(
+        message_ids(&read),
+        vec![
+            second["id"].as_str().unwrap().to_string(),
+            first["id"].as_str().unwrap().to_string()
+        ]
+    );
+}
+
+#[test]
+fn failed_mutations_do_not_create_destinations() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+
+    let stale = server.call_error(
+        "put",
+        json!({
+            "path": "kb/new-collection",
+            "key": "entry",
+            "sent_by": "agent",
+            "subject": "Stale",
+            "expected_revision": "0".repeat(64)
+        }),
+    );
+    assert_eq!(error_code(&stale), "stale_revision");
+    assert!(!store.join("kb").join("new-collection").exists());
+
+    let too_big = server.call_error(
+        "put",
+        json!({
+            "path": "kb/too-big",
+            "key": "entry",
+            "sent_by": "agent",
+            "subject": "Too big",
+            "body": "x".repeat(256 * 1024 + 1)
+        }),
+    );
+    assert_eq!(error_code(&too_big), "too_large");
+    assert!(!store.join("kb").join("too-big").exists());
+
+    let mut data = json!((0..2000).collect::<Vec<u32>>());
+    for _ in 0..31 {
+        data = json!([data]);
+    }
+    let too_big = server.call_error(
+        "post",
+        json!({
+            "path": "dm/oversized",
+            "sent_by": "agent",
+            "subject": "Expanded",
+            "data": data
+        }),
+    );
+    assert_eq!(error_code(&too_big), "too_large");
+    assert!(!store.join("dm").join("oversized").exists());
+}
+
+#[test]
+fn deleting_an_expired_message_returns_false() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let message = server.call(
+        "post",
+        json!({
+            "path": "dm/expired-delete",
+            "sent_by": "agent",
+            "subject": "Expired",
+            "ttl_hours": 1
+        }),
+    );
+    let id = message["id"].as_str().unwrap();
+    let path = message_file(&store, "dm", "expired-delete", id);
+    let content = fs::read_to_string(&path).unwrap();
+    let old = format!(
+        "expires_at: \"{}\"",
+        message["expires_at"].as_str().unwrap()
+    );
+    fs::write(
+        &path,
+        content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
+    )
+    .unwrap();
+    let deleted = server.call("delete", json!({ "ref": message["ref"] }));
+    assert_eq!(deleted["deleted"], false);
+    assert!(!path.exists(), "expired file should still be cleaned up");
+}
+
+#[test]
+fn ambiguous_identifier_names_round_trip() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let message = server.call(
+        "post",
+        json!({
+            "path": "dm/true",
+            "sent_by": "0",
+            "subject": "Ambiguous sender",
+            "body": "Still readable."
+        }),
+    );
+    let got = server.call("get", json!({ "ref": message["ref"] }));
+    assert_eq!(got["sent_by"], "0");
+    assert_eq!(got["body"], "Still readable.");
+    let read = server.call("read", json!({ "path": "dm/true" }));
+    assert_eq!(read["messages"][0]["sent_by"], "0");
+
+    let entry = server.call(
+        "put",
+        json!({
+            "path": "kb/true",
+            "key": "null",
+            "sent_by": "0",
+            "subject": "Ambiguous key",
+            "body": "Still readable."
+        }),
+    );
+    let got = server.call("get", json!({ "ref": entry["ref"] }));
+    assert_eq!(got["key"], "null");
+    assert_eq!(got["updated_by"], "0");
 }
 
 #[test]
@@ -1227,6 +1365,112 @@ fn after_cursors_catch_up_without_losing_messages() {
     }
     seen.sort();
     assert_eq!(seen, expected, "wait after cursor lost messages");
+}
+
+#[test]
+fn wait_rejects_duplicate_in_flight_request_ids() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let wait_id = server.send_request(
+        "tools/call",
+        json!({
+            "name": "wait",
+            "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
+        }),
+    );
+    server.send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": wait_id,
+            "method": "tools/call",
+            "params": {
+                "name": "wait",
+                "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
+            }
+        }))
+        .unwrap(),
+    );
+    let duplicate = server.read_until_id(&wait_id);
+    assert_eq!(duplicate["error"]["code"], -32600);
+    server.cancel_request(&wait_id);
+    let response = server.read_until_id(&wait_id);
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(payload(&response["result"])["cancelled"], true);
+}
+
+#[test]
+fn wait_timed_timeout_is_observed() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let started = Instant::now();
+    let result = server.call(
+        "wait",
+        json!({"paths": ["dm/never"], "timeout_seconds": 0.2}),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(result["timed_out"], true);
+    assert_eq!(result["messages"], json!([]));
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "wait returned before its timeout: {elapsed:?}"
+    );
+}
+
+#[test]
+fn wait_catches_up_across_multiple_paths() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let base = server.call("post", post_args("ch/base", "agent", "Base"));
+    std::thread::sleep(Duration::from_millis(2));
+    let mut expected = Vec::new();
+    for index in 0..3 {
+        for path in ["ch/catch-a", "ch/catch-b"] {
+            let message = server.call("post", post_args(path, "agent", &format!("{path}-{index}")));
+            expected.push(message["id"].as_str().unwrap().to_string());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    expected.sort();
+
+    let mut seen = Vec::new();
+    let mut after = base["id"].as_str().unwrap().to_string();
+    loop {
+        let page = server.call(
+            "wait",
+            json!({
+                "paths": ["ch/catch-a", "ch/catch-b"],
+                "after": after,
+                "limit": 2,
+                "timeout_seconds": 0
+            }),
+        );
+        let ids = message_ids(&page);
+        if ids.is_empty() {
+            break;
+        }
+        seen.extend(ids);
+        match page["cursor"].as_str() {
+            Some(cursor) => after = cursor.to_string(),
+            None => break,
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn wait_rejects_duplicate_paths_without_duplicating_messages() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    server.call("post", post_args("ch/duplicate", "agent", "One"));
+    let result = server.call(
+        "wait",
+        json!({
+            "paths": ["ch/duplicate", "ch/duplicate"],
+            "timeout_seconds": 0
+        }),
+    );
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -1629,6 +1873,13 @@ fn older_protocol_omits_structured_content() {
     let mut unknown = Server::spawn(&store);
     let init = unknown.initialize("2099-01-01");
     assert_eq!(init["protocolVersion"], "2025-06-18");
+
+    let mut mid = Server::spawn(&store);
+    let init = mid.initialize("2025-03-26");
+    assert_eq!(init["protocolVersion"], "2025-03-26");
+    mid.notify("notifications/initialized", json!({}));
+    let result = mid.call_raw("post", post_args("dm/mid", "agent", "Mid protocol"));
+    assert!(result.get("structuredContent").is_none());
 }
 #[test]
 fn cli_store_resolution() {
@@ -1705,6 +1956,29 @@ fn rejects_symlinked_destination() {
             .contains(&json!("evil")),
         "symlinked destinations must not be listed"
     );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn rejects_case_insensitive_destination_directories() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    fs::create_dir_all(store.join("kb").join("Java")).unwrap();
+    let error = server.call_error(
+        "put",
+        json!({
+            "path": "kb/java",
+            "key": "entry",
+            "sent_by": "agent",
+            "subject": "Collision"
+        }),
+    );
+    assert_eq!(error_code(&error), "storage_error");
+    let roots = server.call("list", json!({"root": "kb"}));
+    assert!(!roots["entries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("java")));
 }
 
 #[test]

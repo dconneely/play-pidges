@@ -71,7 +71,7 @@ pub fn parse_stream_path(path: &str) -> Result<(&'static str, String), PidgesErr
         "ch" => "ch",
         "kb" => {
             return Err(PidgesError::invalid_path(
-                "post and read operate on dm/<name> or ch/<name>, not kb",
+                "post, read and wait operate on dm/<name> or ch/<name>, not kb",
             ))
         }
         _ => return Err(PidgesError::invalid_path("path root must be dm or ch")),

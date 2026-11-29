@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use pidges::error::PidgesError;
 use pidges::mcp;
 use pidges::store::Store;
 
@@ -37,7 +38,16 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let store_path = expand_tilde(cli.store.unwrap_or_else(default_store));
+    let store_path = match cli.store {
+        Some(path) => expand_tilde(path),
+        None => match default_store() {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("pidges: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
 
     if cli.print_store {
         let resolved = dunce::canonicalize(&store_path)
@@ -56,7 +66,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &std::path::Path, git_enabled: bool) -> Result<(), pidges::error::PidgesError> {
+fn run(path: &std::path::Path, git_enabled: bool) -> Result<(), PidgesError> {
     let store = Store::open(path, git_enabled)?;
     eprintln!(
         "pidges {}: serving MCP over stdio, store: {} (kb Git history: {})",
@@ -67,16 +77,20 @@ fn run(path: &std::path::Path, git_enabled: bool) -> Result<(), pidges::error::P
     mcp::serve(store)
 }
 
-fn default_store() -> PathBuf {
+fn default_store() -> Result<PathBuf, PidgesError> {
     dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("pidges")
+        .map(|directory| directory.join("pidges"))
+        .ok_or_else(|| {
+            PidgesError::invalid_argument(
+                "cannot determine the local data directory; use --store or PIDGES_STORE",
+            )
+        })
 }
 
 fn parse_boolish(value: &str) -> Result<bool, String> {
     match value.to_ascii_lowercase().as_str() {
+        "" | "0" | "false" | "no" | "off" => Ok(false),
         "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
         _ => Err(format!(
             "expected one of 1, true, yes, on, 0, false, no, off; got {value:?}"
         )),
@@ -84,11 +98,9 @@ fn parse_boolish(value: &str) -> Result<bool, String> {
 }
 
 fn expand_tilde(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if text == "~" {
-        return dirs::home_dir().unwrap_or(path);
-    }
-    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+    let mut components = path.components();
+    if matches!(components.next(), Some(std::path::Component::Normal(value)) if value == "~") {
+        let rest: PathBuf = components.collect();
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }

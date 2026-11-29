@@ -292,6 +292,19 @@ fn env_no_git_disables_history() {
 }
 
 #[test]
+fn env_no_git_false_enables_history() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    let mut server = Server::spawn_git_with_env(&store, &[("PIDGES_NO_GIT", "false")]);
+    server.initialize("2025-06-18");
+    server.notify("notifications/initialized", json!({}));
+    server.call("put", put_args("plain", "Plain"));
+    assert!(store.join("kb").join(".git").is_dir());
+}
+
+#[test]
 fn deletes_untracked_entries_without_git_error() {
     if skip_if_no_git() {
         return;
@@ -561,6 +574,108 @@ fn recovery_skips_symlinks_and_unrelated_staged_files() {
         status.contains("unrelated.txt"),
         "unrelated staged file should remain staged: {status}"
     );
+}
+
+#[test]
+fn failed_commit_is_reported_and_recovered() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    let kb = store.join("kb");
+    {
+        let mut server = Server::start_git(&store);
+        server.call("put", put_args("seed", "Seed"));
+    }
+    let edit_message = kb.join(".git").join("COMMIT_EDITMSG");
+    fs::remove_file(&edit_message).unwrap();
+    fs::create_dir(&edit_message).unwrap();
+    {
+        let mut server = Server::start_git(&store);
+        let error = server.call_error(
+            "put",
+            json!({
+                "path": "kb/java",
+                "key": "failed",
+                "sent_by": "claude-code",
+                "subject": "Failed commit",
+                "body": "Written before the commit failed."
+            }),
+        );
+        assert_eq!(error_code(&error), "git_error");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("revision"),
+            "error should include the new revision: {error}"
+        );
+        assert!(kb.join("java").join("failed.md").exists());
+    }
+    fs::remove_dir(&edit_message).unwrap();
+
+    let mut server = Server::start_git(&store);
+    server.call("put", put_args("after-failure", "After failure"));
+    let log = git(&kb, &["log", "--format=%s"]);
+    assert!(log.contains("pidges: recover uncommitted knowledge changes"));
+    assert!(log.contains("pidges: put kb/java/after-failure"));
+    let history = git(&kb, &["log", "--all", "--name-only", "--format="]);
+    assert!(history.contains("java/failed.md"));
+    assert!(history.contains("java/after-failure.md"));
+}
+
+#[test]
+fn recovery_skips_collection_junctions() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (dir, store) = temp_store();
+    let mut server = Server::start_git(&store);
+    let kb = store.join("kb");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "top-secret").unwrap();
+    let link = kb.join("evil");
+    if make_dir_symlink(&outside, &link).is_err() {
+        return;
+    }
+    server.call(
+        "put",
+        json!({
+            "path": "kb/safe",
+            "key": "entry",
+            "sent_by": "agent",
+            "subject": "Safe"
+        }),
+    );
+    let committed = git(&kb, &["log", "--all", "--name-only", "--format="]);
+    assert!(!committed.contains("secret.md"));
+    assert!(!committed.contains("evil/"));
+    assert!(committed.contains("safe/entry.md"));
+    assert!(!git(&kb, &["ls-files"]).contains("evil/"));
+}
+
+#[test]
+fn deleting_tracked_dirty_entry_recovers_edits() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    let mut server = Server::start_git(&store);
+    let kb = store.join("kb");
+    let created = server.call("put", put_args("dirty", "Dirty"));
+    let path = kb.join("java").join("dirty.md");
+    let mut content = fs::read_to_string(&path).unwrap();
+    content = content.replace("Body for the entry.", "Edited outside pidges.");
+    fs::write(&path, content).unwrap();
+
+    let deleted = server.call("delete", json!({ "ref": created["ref"] }));
+    assert_eq!(deleted["deleted"], true);
+    let log = git(&kb, &["log", "--format=%s", "-2"]);
+    assert!(log.contains("pidges: recover uncommitted knowledge changes"));
+    assert!(log.contains("pidges: delete kb/java/dirty"));
+    let history = git(&kb, &["log", "--all", "-p", "--format="]);
+    assert!(history.contains("Edited outside pidges."));
 }
 
 #[test]

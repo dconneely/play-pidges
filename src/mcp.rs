@@ -25,7 +25,7 @@ newest first. Use kb/<name> for collections of persistent, directly addressable 
 create or replace them with put. sent_by is self-asserted and is not authenticated, so do not use it \
 for security decisions. There are no push notifications; poll with read and list, or call wait with \
 an optional after cursor to block briefly for a reply. Reply by posting a \
-normal message whose data includes in_reply_to. Do not store secrets or credentials in the store: Git history retains deleted content.";
+normal message whose data includes in_reply_to. Do not store secrets or credentials in the store: Git history, when enabled, retains deleted content.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,8 +104,8 @@ struct PutArgs {
 struct DeleteArgs {
     #[serde(rename = "ref")]
     reference: String,
-    #[serde(default)]
-    expected_revision: Option<String>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    expected_revision: Option<Option<String>>,
 }
 
 fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -248,8 +248,16 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                     )?;
                     continue;
                 };
-                let previous = registry.get(&key).cloned();
-                if registry.len() >= MAX_ACTIVE_WAITS && previous.is_none() {
+                let duplicate = registry.contains_key(&key);
+                if duplicate {
+                    drop(registry);
+                    write_response(
+                        &writer,
+                        &error_response(id, -32600, "duplicate in-flight request id"),
+                    )?;
+                    continue;
+                }
+                if registry.len() >= MAX_ACTIVE_WAITS {
                     drop(registry);
                     write_response(
                         &writer,
@@ -262,9 +270,6 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                     )?;
                     continue;
                 }
-                if let Some(previous) = previous {
-                    previous.store(true, Ordering::SeqCst);
-                }
                 registry.insert(key.clone(), Arc::clone(&cancel));
                 drop(registry);
                 let store = Arc::clone(&store);
@@ -274,12 +279,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                 std::thread::spawn(move || {
                     let result = store.wait(request, &cancel);
                     if let Ok(mut registry) = registry.lock() {
-                        let is_current = registry
-                            .get(&key)
-                            .is_some_and(|current| Arc::ptr_eq(current, &cancel));
-                        if is_current {
-                            registry.remove(&key);
-                        }
+                        registry.remove(&key);
                     }
                     if eof.load(Ordering::SeqCst) {
                         return;
@@ -578,7 +578,16 @@ fn dispatch_tool(store: &Store, name: &str, arguments: Value) -> Result<Value, P
         }
         "delete" => {
             let args: DeleteArgs = parse_arguments(arguments)?;
-            let result = store.delete(&args.reference, args.expected_revision.as_deref())?;
+            let expected_revision = match args.expected_revision {
+                None => None,
+                Some(Some(revision)) => Some(revision),
+                Some(None) => {
+                    return Err(PidgesError::invalid_argument(
+                        "delete.expected_revision must be a string, not null",
+                    ))
+                }
+            };
+            let result = store.delete(&args.reference, expected_revision.as_deref())?;
             to_json(result)?
         }
         _ => unreachable!("tool name checked above"),

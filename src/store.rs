@@ -12,7 +12,7 @@ use fs4::fs_std::FileExt;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use ulid::Ulid;
+use ulid::{Generator, Ulid};
 
 use crate::error::PidgesError;
 use crate::frontmatter::{self, KnowledgeDoc, MessageDoc};
@@ -29,11 +29,13 @@ pub struct Store {
     root: PathBuf,
     kb_mutex: Mutex<()>,
     git: Option<GitKb>,
+    ulid_generator: Mutex<Generator>,
 }
 
 struct KbLock<'a> {
-    _guard: MutexGuard<'a, ()>,
+    // Fields drop in declaration order: release the OS lock before the mutex.
     _file: File,
+    _guard: MutexGuard<'a, ()>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +170,7 @@ impl Store {
             root,
             kb_mutex: Mutex::new(()),
             git: None,
+            ulid_generator: Mutex::new(Generator::new()),
         };
         cleanup_stale_files(&store.root, ".pidges-probe-", "");
         for namespace in ["dm", "ch", "kb"] {
@@ -211,6 +214,7 @@ impl Store {
         let mut current = self.root.clone();
         for component in components {
             names::validate_name("path component", component)?;
+            let parent = current.clone();
             current.push(component);
             match fs::symlink_metadata(&current) {
                 Ok(metadata) => {
@@ -226,6 +230,7 @@ impl Store {
                             current.display()
                         )));
                     }
+                    verify_exact_case(&parent, component)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     match fs::create_dir(&current) {
@@ -427,7 +432,6 @@ impl Store {
             limits::validate_data(data)?;
         }
         let ttl = time::ttl_duration(request.ttl_hours)?;
-        let destination_dir = self.ensure_dir(&[root, &destination])?;
 
         let (sent_at_clock, system_time) = time::sample_now();
         let sent_at = time::format_time(&sent_at_clock);
@@ -438,11 +442,20 @@ impl Store {
         let slug = names::slugify(&request.subject);
 
         for _ in 0..8 {
-            let id = Ulid::from_datetime(system_time)
-                .to_string()
-                .to_ascii_uppercase();
+            let id = {
+                let mut generator = self
+                    .ulid_generator
+                    .lock()
+                    .map_err(|_| PidgesError::internal("ULID generator is poisoned"))?;
+                generator
+                    .generate_from_datetime(system_time)
+                    .map_err(|error| {
+                        PidgesError::storage(format!("cannot generate a monotonic ULID: {error}"))
+                    })?
+                    .to_string()
+                    .to_ascii_uppercase()
+            };
             let filename = format!("{id}-{slug}.md");
-            let target = destination_dir.join(&filename);
             let content = frontmatter::render_message(&MessageDoc {
                 id: &id,
                 sent_by: &request.sent_by,
@@ -453,6 +466,8 @@ impl Store {
                 body: &body,
             });
             limits::validate_rendered_document(&content)?;
+            let destination_dir = self.ensure_dir(&[root, &destination])?;
+            let target = destination_dir.join(&filename);
             match Self::publish_new(&destination_dir, &target, content.as_bytes())? {
                 Publish::Published => {
                     return Ok(PostResult {
@@ -722,7 +737,10 @@ impl Store {
         if let Some(git) = &self.git {
             git.check_fatal_files()?;
         }
-        let directory = self.ensure_dir(&["kb", &destination])?;
+        let directory = match self.existing_dir(&["kb", &destination])? {
+            Some(directory) => directory,
+            None => self.root.join("kb").join(&destination),
+        };
         let target = match Self::locate_kb_file(&directory, &request.key)? {
             Some(path) => path,
             None => directory.join(format!("{}.md", request.key)),
@@ -768,6 +786,8 @@ impl Store {
         if let Some(git) = &self.git {
             git.recover_dirty_entries(None)?;
         }
+        let directory = self.ensure_dir(&["kb", &destination])?;
+        let target = directory.join(format!("{}.md", request.key));
         Self::replace_file(&directory, &target, content.as_bytes())?;
         let relative_path = format!("{destination}/{}.md", request.key);
         if let Some(git) = &self.git {
@@ -816,8 +836,10 @@ impl Store {
                         None => return Ok(DeleteResult { deleted: false }),
                     }
                 }
+                let active = Self::parse_message_file(&path, root, &name, Utc::now())?.is_some();
+                let deleted = remove_if_exists(&path)?;
                 Ok(DeleteResult {
-                    deleted: remove_if_exists(&path)?,
+                    deleted: active && deleted,
                 })
             }
             names::Reference::Knowledge { name, key } => {
@@ -844,7 +866,12 @@ impl Store {
                 }
                 let relative_path = format!("{name}/{key}.md");
                 if let Some(git) = &self.git {
-                    git.recover_dirty_entries(Some(&relative_path))?;
+                    let exclude = if git.is_tracked(&relative_path)? {
+                        None
+                    } else {
+                        Some(relative_path.as_str())
+                    };
+                    git.recover_dirty_entries(exclude)?;
                 }
                 let deleted = remove_if_exists(&target)?;
                 if deleted {
@@ -1386,6 +1413,40 @@ fn remove_if_exists(path: &Path) -> Result<bool, PidgesError> {
     }
 }
 
+fn verify_exact_case(parent: &Path, component: &str) -> Result<(), PidgesError> {
+    let read_dir = fs::read_dir(parent)
+        .map_err(|error| PidgesError::io(&format!("cannot list {}", parent.display()), error))?;
+    let mut case_collision = None;
+    for entry in read_dir {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(PidgesError::io(
+                    &format!("cannot list {}", parent.display()),
+                    error,
+                ))
+            }
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name == component {
+            return Ok(());
+        }
+        if case_collision.is_none() && name.eq_ignore_ascii_case(component) {
+            case_collision = Some(name);
+        }
+    }
+    if let Some(name) = case_collision {
+        return Err(PidgesError::storage(format!(
+            "case-insensitive directory collision: {} conflicts with {component}; rename it to lower case",
+            parent.join(name).display()
+        )));
+    }
+    Ok(())
+}
+
 /// Removes a temporary file older than one hour.
 fn remove_if_stale(path: &Path) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -1460,12 +1521,14 @@ fn publish_no_replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
 fn retry_io<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let delays = [5u64, 15, 30, 60, 120, 250];
     let mut last_error = None;
-    for delay in delays {
+    for (index, delay) in delays.iter().enumerate() {
         match operation() {
             Ok(value) => return Ok(value),
             Err(error) if is_transient_windows_error(&error) => {
                 last_error = Some(error);
-                std::thread::sleep(Duration::from_millis(delay));
+                if index + 1 < delays.len() {
+                    std::thread::sleep(Duration::from_millis(*delay));
+                }
             }
             Err(error) => return Err(error),
         }

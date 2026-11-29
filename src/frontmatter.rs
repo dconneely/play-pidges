@@ -34,8 +34,8 @@ pub struct KnowledgeDoc<'a> {
 pub fn render_message(doc: &MessageDoc<'_>) -> String {
     let mut out = String::new();
     out.push_str("---\n");
-    push_plain_field(&mut out, "id", doc.id);
-    push_plain_field(&mut out, "sent_by", doc.sent_by);
+    push_quoted_field(&mut out, "id", doc.id);
+    push_quoted_field(&mut out, "sent_by", doc.sent_by);
     push_quoted_field(&mut out, "sent_at", doc.sent_at);
     push_quoted_field(&mut out, "subject", doc.subject);
     push_quoted_field(&mut out, "expires_at", doc.expires_at);
@@ -48,20 +48,13 @@ pub fn render_message(doc: &MessageDoc<'_>) -> String {
 pub fn render_knowledge(doc: &KnowledgeDoc<'_>) -> String {
     let mut out = String::new();
     out.push_str("---\n");
-    push_plain_field(&mut out, "key", doc.key);
+    push_quoted_field(&mut out, "key", doc.key);
     push_quoted_field(&mut out, "subject", doc.subject);
-    push_plain_field(&mut out, "updated_by", doc.updated_by);
+    push_quoted_field(&mut out, "updated_by", doc.updated_by);
     push_quoted_field(&mut out, "updated_at", doc.updated_at);
     push_data_field(&mut out, doc.data);
     finish_document(&mut out, doc.body);
     out
-}
-
-fn push_plain_field(out: &mut String, key: &str, value: &str) {
-    out.push_str(key);
-    out.push_str(": ");
-    out.push_str(value);
-    out.push('\n');
 }
 
 fn push_quoted_field(out: &mut String, key: &str, value: &str) {
@@ -114,7 +107,10 @@ fn push_quoted(out: &mut String, value: &str) {
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
             // YAML 1.2 forbids unescaped DEL and C1 control characters in a stream.
-            ch if (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)) => {
+            ch if (ch as u32) < 0x20
+                || (0x7f..=0x9f).contains(&(ch as u32))
+                || (0xfffe..=0xffff).contains(&(ch as u32)) =>
+            {
                 let _ = write!(out, "\\u{:04x}", ch as u32);
             }
             ch => out.push(ch),
@@ -631,6 +627,42 @@ mod tests {
         assert!(text.contains("\\u0001"));
         let parsed = parse_document(&text).unwrap();
         assert_eq!(parsed.fields.get("data").unwrap(), &data);
+    }
+
+    #[test]
+    fn quotes_ambiguous_identifier_fields() {
+        let text = render_message(&MessageDoc {
+            id: "0",
+            sent_by: "true",
+            sent_at: "2026-11-27T09:00:00.000Z",
+            subject: "Non-character \u{ffff}",
+            expires_at: "2026-11-28T09:00:00.000Z",
+            data: None,
+            body: "",
+        });
+        let parsed = parse_document(&text).unwrap();
+        assert_eq!(parsed.fields.get("id").unwrap(), "0");
+        assert_eq!(parsed.fields.get("sent_by").unwrap(), "true");
+        assert_eq!(
+            parsed.fields.get("subject").unwrap(),
+            "Non-character \u{ffff}"
+        );
+
+        let text = render_knowledge(&KnowledgeDoc {
+            key: "null",
+            subject: "Ambiguous",
+            updated_by: "0",
+            updated_at: "2026-11-27T09:00:00.000Z",
+            data: Some(&json!({"non_character": "\u{fffe}"})),
+            body: "",
+        });
+        let parsed = parse_document(&text).unwrap();
+        assert_eq!(parsed.fields.get("key").unwrap(), "null");
+        assert_eq!(parsed.fields.get("updated_by").unwrap(), "0");
+        assert_eq!(
+            parsed.fields.get("data").unwrap(),
+            &json!({"non_character": "\u{fffe}"})
+        );
     }
 
     #[test]

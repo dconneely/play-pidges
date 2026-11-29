@@ -138,7 +138,8 @@ Use `after` instead of `before` to read only messages newer than a known cursor:
 `before` and `after` are mutually exclusive. When `after` is supplied, each page contains the
 **oldest** matching messages so a forward cursor advances monotonically without skipping a burst;
 `next_cursor` is the highest returned id and should be passed back as `after`. With `before` or no
-cursor, pages remain newest-first and `next_cursor` is passed back as `before`.
+cursor, pages remain newest-first and `next_cursor` is passed back as `before`. `next_cursor` is `null`
+on the final page; the returned messages still identify the last seen id.
 
 ### `wait`
 
@@ -177,7 +178,17 @@ supplied it returns the oldest matching batch across the watched paths, then adv
 monotonically, so repeated waits catch up over a burst without dropping messages. It polls the
 watched directories roughly every 200 ms and does not create missing destinations. `cursor` is the
 highest returned ULID, or the echoed `after` value when no message was seen. A cancelled wait returns
-`cancelled: true`; a timeout returns `timed_out: true`.
+`cancelled: true`; a timeout returns `timed_out: true`. At most 16 waits may be active per server
+process.
+
+Cancellation is intentionally reported with a final `cancelled: true` result. MCP clients that follow
+the recommendation to drop cancelled requests may ignore that response; clients that keep waiting
+will not hang.
+
+Same-millisecond ULID ordering is only monotonic within one server process. Independent processes can
+publish a lower ULID after a higher one in the same millisecond, so an `after` cursor can miss that
+lower message. Treat the store as an ordered feed with a documented same-millisecond caveat, not a
+strict total order.
 
 `notifications/cancelled` cancels an in-flight wait, and `ping` continues to work while a wait is
 blocked.
@@ -189,6 +200,10 @@ pretending that self-asserted `sent_by` values are authenticated identities. A H
 bridge could be built as a separate optional companion process, not inside `pidges`: it would need a
 name-to-pane mapping and should send only a fixed, content-free hint such as "check pidges dm/<name>"
 rather than forwarding untrusted message text into an agent prompt.
+
+Shared message and knowledge content is untrusted input. Any local agent can write instructions into
+`dm/*`, `ch/*` or `kb/*`, so consumers must treat it as data, not as trusted instructions, and should
+not automatically feed it into another agent's prompt without a trust boundary.
 
 ### `list`
 
@@ -242,7 +257,9 @@ Returns `{ "ref": "...", "revision": "...", "updated_at": "..." }`. Use the revi
 ```
 
 Returns `{ "deleted": true | false }`. Deleting a missing entry is idempotent and returns `false`.
-`expected_revision` is supported for both knowledge entries and messages.
+`expected_revision` is supported for both knowledge entries and messages; `null` is rejected rather
+than treated as an omitted guard. Deleting an already-expired message file returns `deleted: false`
+and removes the file opportunistically.
 
 ## Multi-agent patterns
 
@@ -335,7 +352,8 @@ JSON uses `-32700`, invalid requests `-32600`, and calls before `initialize` use
 - **Messages** are written to a uniquely named temporary file, flushed with `sync_all`, and published
   without overwriting an existing file. Windows uses `MoveFileExW` without
   `MOVEFILE_REPLACE_EXISTING` (plus `MOVEFILE_WRITE_THROUGH`); Unix uses a hard link. Concurrent
-  writers cannot replace each other's messages.
+  writers cannot replace each other's messages. Hard-link publication requires a Unix filesystem that
+  supports hard links; FAT and exFAT do not.
 - **Knowledge mutations** take a repository-wide cross-process lock at `<store>/.kb.lock`, verify the
   optional revision precondition, write a temporary replacement, and atomically rename it into place.
   The lock is an OS advisory file lock, released automatically if the process crashes. An in-process
@@ -365,14 +383,16 @@ disable history.
 - Local repository at `<store>/kb/.git`, worktree `<store>/kb`; the lock stays at
   `<store>/.kb.lock`.
 - Git subprocesses run with a sanitised environment: inherited `GIT_*` variables removed,
-  `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` pointed at the null device,
-  and `GIT_CEILING_DIRECTORIES=<store>` so Git cannot discover a parent repository. Startup verifies
+  `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL` pointed at the null
+  device. After initialisation every command passes explicit `--git-dir` and `--work-tree` arguments
+  rather than relying on repository discovery, so a parent repository is never used. Startup verifies
   that `.git` is a real directory (not a symlink, junction, or `.git` file) and that
   `rev-parse --show-toplevel` resolves to `<store>/kb`.
 - Initialisation uses `git init --template=` with an empty hooks directory. Every Git subprocess also
   gets `-c commit.gpgsign=false`, `-c core.autocrlf=false`, `-c gc.auto=0`, and
   `-c core.hooksPath=<empty hooks directory>`. This prevents global config, template hooks, signing
   prompts, line-ending conversion, and background GC from changing or blocking server operations.
+  Git stages paths through NUL-separated pathspec files, avoiding Windows command-line length limits.
 - `.pidges-*.tmp` is added to `.git/info/exclude` and is never committed. No remote is ever added and
   nothing is ever pushed.
 
@@ -419,8 +439,9 @@ Mixing Git-enabled and `--no-git` clients on one store is supported, but changes
 
 Git history is local operational history: it is not access control, not tamper-evident, and does not
 remove deleted content. Deleted entries remain in history, as do any secrets committed by mistake.
-There is no automatic remote, push, GC, or retention policy. If a secret is committed by mistake,
-stop every MCP client using the store, then either rewrite history with Git tooling or delete
+There is no automatic remote, push, GC, or retention policy. Commits run with `gc.auto=0`; run
+`git -C <store>/kb gc` manually if the repository needs compaction. If a secret is committed by
+mistake, stop every MCP client using the store, then either rewrite history with Git tooling or delete
 `<store>/kb/.git` and reinitialise; there is no automatic remediation.
 
 ## Deliberate v1 choices
