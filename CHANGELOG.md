@@ -11,8 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Documentation is organised around a specification, decision records, research notes and a ranked
   plan; the README is now an orientation page.
-- The minimum supported Rust version is now 1.89, required by the updated `rusqlite`; `dirs`, `fs4`,
-  `rusqlite` and `sha2` are updated to their current releases.
+- The minimum supported Rust version is now 1.89, required by the updated `rusqlite`; `dirs`,
+  `rusqlite` and `sha2` are updated to their current releases, and the standard library's file lock
+  replaces `fs4`.
 
 ## 2.0.0-rc.1 - 2026-11-29
 

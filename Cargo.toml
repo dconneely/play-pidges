@@ -15,7 +15,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "7"
 dunce = "1"
-fs4 = "1.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }

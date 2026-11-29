@@ -1681,9 +1681,7 @@ fn lock_vault<'a>(root: &Path, mutex: &'a Mutex<()>) -> Result<VaultLock<'a>, Pi
         .truncate(false)
         .open(&path)
         .map_err(|error| PidgesError::io("cannot open the vault lock", error))?;
-    // Fully qualified: `File::lock` is inherent from Rust 1.89 and would otherwise be selected
-    // in place of fs4's implementation.
-    fs4::FileExt::lock(&file)
+    file.lock()
         .map_err(|error| PidgesError::io("cannot acquire the vault lock", error))?;
     Ok(VaultLock {
         _file: file,
