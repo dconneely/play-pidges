@@ -12,6 +12,10 @@ ever added and nothing is pushed.
 This is a best-effort shared information store, **not** a secure messaging system, reliable queue, or
 agent orchestrator. `sent_by` is self-asserted and is not authenticated.
 
+> A proposed v2 redesign focused on durable shared knowledge alongside Herdr, and dropping the
+> message-stream half, is in [`docs/pidges-v2-design.md`](docs/pidges-v2-design.md). The current
+> implementation is still v1.
+
 ## Build
 
 ```sh
