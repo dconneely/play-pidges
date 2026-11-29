@@ -16,38 +16,21 @@ pub struct Server {
 
 impl Server {
     pub fn spawn(store: &Path) -> Self {
-        Self::spawn_with(store, &["--no-git"], &[])
+        Self::spawn_with(store, &[])
     }
 
-    pub fn spawn_git(store: &Path) -> Self {
-        Self::spawn_with(store, &[], &[])
+    pub fn spawn_with_env(store: &Path, environment: &[(&str, &str)]) -> Self {
+        Self::spawn_with(store, environment)
     }
 
-    pub fn spawn_git_with_env(store: &Path, environment: &[(&str, &str)]) -> Self {
-        Self::spawn_with(store, &[], environment)
-    }
-
-    fn spawn_with(store: &Path, extra_args: &[&str], environment: &[(&str, &str)]) -> Self {
-        Self::spawn_with_dir(store, extra_args, environment, None)
-    }
-
-    fn spawn_with_dir(
-        store: &Path,
-        extra_args: &[&str],
-        environment: &[(&str, &str)],
-        current_dir: Option<&Path>,
-    ) -> Self {
+    fn spawn_with(store: &Path, environment: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pidges"));
         command
             .arg("--store")
             .arg(store)
-            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(directory) = current_dir {
-            command.current_dir(directory);
-        }
         for (key, value) in environment {
             command.env(key, value);
         }
@@ -70,16 +53,9 @@ impl Server {
         server
     }
 
-    pub fn start_git(store: &Path) -> Self {
-        let mut server = Self::spawn_git(store);
-        server.initialize("2025-06-18");
-        server.notify("notifications/initialized", json!({}));
-        server
-    }
-
-    pub fn start_git_in(store: &Path, current_dir: &Path) -> Self {
-        let mut server = Self::spawn_with_dir(store, &[], &[], Some(current_dir));
-        server.initialize("2025-06-18");
+    pub fn start_with_version(store: &Path, version: &str) -> Self {
+        let mut server = Self::spawn(store);
+        server.initialize(version);
         server.notify("notifications/initialized", json!({}));
         server
     }
@@ -166,10 +142,6 @@ impl Server {
         }
     }
 
-    pub fn cancel_request(&mut self, id: &Value) {
-        self.notify("notifications/cancelled", json!({ "requestId": id }));
-    }
-
     pub fn call_raw(&mut self, tool: &str, arguments: Value) -> Value {
         let response = self.request(
             "tools/call",
@@ -197,7 +169,16 @@ impl Server {
             result["isError"], true,
             "tool {tool} unexpectedly succeeded: {result}"
         );
-        payload(&result)
+        let payload = payload(&result);
+        assert!(
+            payload["error"]["code"].is_string(),
+            "error payload has no code: {payload}"
+        );
+        payload
+    }
+
+    pub fn tools(&mut self) -> Value {
+        self.request("tools/list", json!({}))["result"]["tools"].clone()
     }
 }
 
@@ -222,4 +203,40 @@ pub fn error_code(payload: &Value) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("missing error code in {payload}"))
         .to_string()
+}
+
+pub fn remember_args(collection: &str, key: &str, subject: &str, kind: &str) -> Value {
+    json!({
+        "collection": collection,
+        "key": key,
+        "subject": subject,
+        "kind": kind,
+        "updated_by": "test-agent"
+    })
+}
+
+pub fn git_output(store: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(store.join("vault"))
+        .args(arguments)
+        .output()
+        .expect("failed to run git");
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("git output is not UTF-8")
+}
+
+pub fn git_commit_count(store: &Path) -> usize {
+    git_output(store, &["rev-list", "--all", "--count"])
+        .trim()
+        .parse()
+        .expect("commit count is not a number")
+}
+
+pub fn git_status(store: &Path) -> String {
+    git_output(store, &["status", "--porcelain"])
 }

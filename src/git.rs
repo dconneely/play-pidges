@@ -3,8 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-
-use ulid::Ulid;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::PidgesError;
 use crate::fsutil::is_link_like;
@@ -13,18 +12,20 @@ use crate::names;
 const MAX_GIT_ERROR_STDERR: usize = 2000;
 const MAX_COMMIT_SUBJECT: usize = 160;
 
-/// A local Git repository that records the history of the knowledge-base worktree.
-pub struct GitKb {
+static PATHSPEC_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A local Git repository that records the history of the memory vault worktree.
+pub struct GitVault {
     worktree: PathBuf,
     git_dir: PathBuf,
     hooks_dir: PathBuf,
 }
 
-impl GitKb {
+impl GitVault {
     pub fn open(store_root: &Path) -> Result<Self, PidgesError> {
-        ensure_git_available()?;
-        let worktree = store_root.join("kb");
+        let worktree = store_root.join("vault");
         let git_dir = worktree.join(".git");
+        let mut created = false;
 
         match fs::symlink_metadata(&git_dir) {
             Ok(metadata) => {
@@ -36,6 +37,7 @@ impl GitKb {
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ensure_git_available()?;
                 let output = base_env_command()
                     .args([
                         "-c",
@@ -54,6 +56,7 @@ impl GitKb {
                 if !output.status.success() {
                     return Err(git_output_error("git init failed", &output));
                 }
+                created = true;
             }
             Err(error) => {
                 return Err(PidgesError::git(format!(
@@ -99,8 +102,11 @@ impl GitKb {
             hooks_dir,
         };
         git.write_excludes()?;
-        git.verify_top_level()?;
-        git.check_fatal()?;
+        if created {
+            git.verify_top_level()?;
+        }
+        git.verify_head_file()?;
+        git.check_fatal_files()?;
         git.import_if_needed()?;
         Ok(git)
     }
@@ -152,13 +158,13 @@ impl GitKb {
         })?;
         let expected = dunce::canonicalize(&self.worktree).map_err(|error| {
             PidgesError::git(format!(
-                "cannot resolve the knowledge-base worktree {}: {error}",
+                "cannot resolve the memory vault worktree {}: {error}",
                 self.worktree.display()
             ))
         })?;
         if reported != expected {
             return Err(PidgesError::git(format!(
-                "Git repository top level is {}, but the knowledge base is {}; refusing to use a parent or foreign repository",
+                "Git repository top level is {}, but the memory vault is {}; refusing to use a parent or foreign repository",
                 reported.display(),
                 expected.display()
             )));
@@ -221,15 +227,58 @@ impl GitKb {
         Ok(())
     }
 
+    fn verify_head_file(&self) -> Result<(), PidgesError> {
+        let path = self.git_dir.join("HEAD");
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !is_link_like(&metadata) && metadata.is_file() => Ok(()),
+            Ok(_) => Err(PidgesError::git(format!(
+                "{} must be a regular file",
+                path.display()
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(PidgesError::git(format!("{} is missing", path.display())))
+            }
+            Err(error) => Err(PidgesError::git(format!(
+                "cannot inspect {}: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Checks HEAD without spawning Git. A loose ref or a packed ref means the
+    /// repository has at least one commit; an unborn ref means it does not.
     fn head_exists(&self) -> Result<bool, PidgesError> {
-        let output = self.run(&["rev-parse", "--quiet", "--verify", "HEAD"])?;
-        if output.status.success() {
-            return Ok(true);
+        let path = self.git_dir.join("HEAD");
+        let head = fs::read_to_string(&path).map_err(|error| {
+            PidgesError::git(format!("cannot read {}: {error}", path.display()))
+        })?;
+        let head = head.trim();
+        if let Some(reference) = head.strip_prefix("ref: ") {
+            let reference = reference.trim();
+            if !reference.starts_with("refs/") {
+                return Err(PidgesError::git(format!(
+                    "HEAD references an invalid ref {reference:?}"
+                )));
+            }
+            if fs::symlink_metadata(self.git_dir.join(reference)).is_ok() {
+                return Ok(true);
+            }
+            let packed_path = self.git_dir.join("packed-refs");
+            match fs::read_to_string(&packed_path) {
+                Ok(packed) => Ok(packed
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(reference))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(PidgesError::git(format!(
+                    "cannot read {}: {error}",
+                    packed_path.display()
+                ))),
+            }
+        } else if head.is_empty() {
+            Err(PidgesError::git("HEAD is empty"))
+        } else {
+            Ok(true)
         }
-        if output.status.code() == Some(1) {
-            return Ok(false);
-        }
-        Err(git_output_error("git rev-parse HEAD failed", &output))
     }
 
     fn import_if_needed(&self) -> Result<(), PidgesError> {
@@ -240,17 +289,17 @@ impl GitKb {
         if paths.is_empty() {
             return Ok(());
         }
-        self.commit_paths("pidges: import existing knowledge base", &paths, None)
+        self.commit_paths("pidges: import existing memory vault", &paths, None)
     }
 
     /// Read-only check for interrupted Git states that must be repaired before
-    /// any mutation. Called at startup and under the KB lock before writes.
+    /// any mutation. Called under the vault lock before writes.
     pub fn check_fatal(&self) -> Result<(), PidgesError> {
         self.check_fatal_files()?;
         let status = self.status()?;
         if status.iter().any(|entry| entry.unmerged) {
             return Err(PidgesError::git(
-                "unmerged Git entries exist; repair the repository before mutating knowledge",
+                "unmerged Git entries exist; repair the repository before mutating memory",
             ));
         }
         Ok(())
@@ -270,7 +319,7 @@ impl GitKb {
             match fs::symlink_metadata(&path) {
                 Ok(_) => {
                     return Err(PidgesError::git(format!(
-                        "interrupted Git state detected at {}; repair the repository before mutating knowledge",
+                        "interrupted Git state detected at {}; repair the repository before mutating memory",
                         path.display()
                     )))
                 }
@@ -304,7 +353,7 @@ impl GitKb {
         let status = self.status()?;
         if status.iter().any(|entry| entry.unmerged) {
             return Err(PidgesError::git(
-                "unmerged Git entries exist; repair the repository before mutating knowledge",
+                "unmerged Git entries exist; repair the repository before mutating memory",
             ));
         }
         let mut changed = BTreeSet::new();
@@ -312,7 +361,7 @@ impl GitKb {
             if Some(entry.path.as_str()) == exclude {
                 continue;
             }
-            if is_valid_kb_relative_path(&entry.path) {
+            if is_valid_memory_relative_path(&entry.path) {
                 changed.insert(entry.path);
             }
         }
@@ -320,11 +369,7 @@ impl GitKb {
             return Ok(());
         }
         let paths: Vec<String> = changed.into_iter().collect();
-        self.commit_paths(
-            "pidges: recover uncommitted knowledge changes",
-            &paths,
-            None,
-        )
+        self.commit_paths("pidges: recover uncommitted memory changes", &paths, None)
     }
 
     pub fn is_tracked(&self, path: &str) -> Result<bool, PidgesError> {
@@ -332,29 +377,58 @@ impl GitKb {
         Ok(output.status.success())
     }
 
-    pub fn commit_put(
+    pub fn commit_remember(
         &self,
         relative_path: &str,
-        sent_by: &str,
+        updated_by: &str,
         subject: &str,
-        updated_at: &str,
     ) -> Result<(), PidgesError> {
         let reference = relative_path.strip_suffix(".md").unwrap_or(relative_path);
-        let message = format!(
-            "pidges: put kb/{reference} by {sent_by}: {}",
-            sanitise_subject(subject)
-        );
         self.commit_paths(
-            &message,
+            &format!(
+                "pidges: remember {reference} by {updated_by}: {}",
+                sanitise_subject(subject)
+            ),
             &[relative_path.to_string()],
-            Some((sent_by, updated_at)),
+            None,
         )
     }
 
-    pub fn commit_delete(&self, relative_path: &str) -> Result<(), PidgesError> {
+    pub fn commit_supersede(
+        &self,
+        new_path: &str,
+        old_path: &str,
+        updated_by: &str,
+        subject: &str,
+    ) -> Result<(), PidgesError> {
+        let reference = new_path.strip_suffix(".md").unwrap_or(new_path);
+        self.commit_paths(
+            &format!(
+                "pidges: supersede {reference} by {updated_by}: {}",
+                sanitise_subject(subject)
+            ),
+            &[new_path.to_string(), old_path.to_string()],
+            None,
+        )
+    }
+
+    pub fn commit_deprecate(
+        &self,
+        relative_path: &str,
+        updated_by: &str,
+    ) -> Result<(), PidgesError> {
         let reference = relative_path.strip_suffix(".md").unwrap_or(relative_path);
         self.commit_paths(
-            &format!("pidges: delete kb/{reference}"),
+            &format!("pidges: deprecate {reference} by {updated_by}"),
+            &[relative_path.to_string()],
+            None,
+        )
+    }
+
+    pub fn commit_delete(&self, relative_path: &str, updated_by: &str) -> Result<(), PidgesError> {
+        let reference = relative_path.strip_suffix(".md").unwrap_or(relative_path);
+        self.commit_paths(
+            &format!("pidges: delete {reference} by {updated_by}"),
             &[relative_path.to_string()],
             None,
         )
@@ -531,7 +605,7 @@ impl GitKb {
             let path = self.git_dir.join(format!(
                 "pidges-pathspec-{}-{}",
                 std::process::id(),
-                Ulid::new()
+                PATHSPEC_COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
             let mut file = match fs::OpenOptions::new()
                 .write(true)
@@ -687,20 +761,20 @@ fn parse_status(bytes: &[u8]) -> Vec<GitStatusEntry> {
         .collect()
 }
 
-fn is_valid_kb_relative_path(path: &str) -> bool {
+fn is_valid_memory_relative_path(path: &str) -> bool {
     let Some((destination, file_name)) = path.split_once('/') else {
         return false;
     };
     if destination.is_empty() || file_name.is_empty() || file_name.contains('/') {
         return false;
     }
-    if names::validate_name("knowledge destination name", destination).is_err() {
+    if names::validate_name("memory collection name", destination).is_err() {
         return false;
     }
     let Some(key) = file_name.strip_suffix(".md") else {
         return false;
     };
-    names::validate_name("knowledge key", key).is_ok()
+    names::validate_name("memory key", key).is_ok()
 }
 
 fn collect_valid_md_paths(worktree: &Path) -> Result<Vec<String>, PidgesError> {
@@ -742,7 +816,7 @@ fn collect_valid_md_paths(worktree: &Path) -> Result<Vec<String>, PidgesError> {
         let Some(destination_name) = destination.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if names::validate_name("knowledge destination name", &destination_name).is_err() {
+        if names::validate_name("memory collection name", &destination_name).is_err() {
             continue;
         }
         let keys = match fs::read_dir(destination.path()) {
@@ -785,7 +859,7 @@ fn collect_valid_md_paths(worktree: &Path) -> Result<Vec<String>, PidgesError> {
             let Some(key_name) = file_name.strip_suffix(".md") else {
                 continue;
             };
-            if names::validate_name("knowledge key", key_name).is_err() {
+            if names::validate_name("memory key", key_name).is_err() {
                 continue;
             }
             paths.push(format!("{destination_name}/{file_name}"));
@@ -811,23 +885,23 @@ mod tests {
 
         let directory = tempfile::TempDir::new().unwrap();
         let store = directory.path().join("store");
-        let kb = store.join("kb");
-        fs::create_dir_all(kb.join("java")).unwrap();
-        let git = GitKb::open(&store).unwrap();
-        let path = kb.join("java").join("one.md");
+        let vault = store.join("vault");
+        fs::create_dir_all(vault.join("java")).unwrap();
+        let git = GitVault::open(&store).unwrap();
+        let path = vault.join("java").join("one.md");
         fs::write(&path, "content").unwrap();
 
         let paths = vec!["java/one.md".to_string()];
         git.commit_paths("pidges: first", &paths, None).unwrap();
-        let before = commit_count(&kb);
+        let before = commit_count(&vault);
         git.commit_paths("pidges: second", &paths, None).unwrap();
-        assert_eq!(commit_count(&kb), before);
+        assert_eq!(commit_count(&vault), before);
     }
 
-    fn commit_count(kb: &Path) -> usize {
+    fn commit_count(vault: &Path) -> usize {
         let output = Command::new("git")
             .arg("-C")
-            .arg(kb)
+            .arg(vault)
             .args(["rev-list", "--all", "--count"])
             .output()
             .unwrap();

@@ -2,25 +2,27 @@ use serde_json::Value;
 
 use crate::error::PidgesError;
 
-use std::time::Duration;
-
 pub const MAX_NAME_LEN: usize = 64;
+pub const MAX_TAG_LEN: usize = 64;
+pub const MAX_TAG_COMPONENT_LEN: usize = 32;
+pub const MAX_TAG_DEPTH: usize = 3;
+pub const MAX_TAGS: usize = 8;
+pub const MAX_SOURCES: usize = 20;
+pub const MAX_SOURCE_LEN: usize = 512;
 pub const MAX_SUBJECT_CHARS: usize = 256;
-pub const MESSAGE_BODY_LIMIT: usize = 64 * 1024;
-pub const KB_BODY_LIMIT: usize = 256 * 1024;
+pub const MAX_DEPRECATED_REASON_CHARS: usize = 256;
+pub const BODY_LIMIT: usize = 256 * 1024;
 pub const DATA_BYTE_LIMIT: usize = 64 * 1024;
 pub const DATA_DEPTH_LIMIT: usize = 32;
 pub const FRONT_MATTER_LIMIT: usize = 128 * 1024;
 pub const FILE_SIZE_LIMIT: usize = 512 * 1024;
-pub const DEFAULT_READ_LIMIT: usize = 50;
-pub const MAX_READ_LIMIT: usize = 200;
-pub const DEFAULT_LIST_LIMIT: usize = 100;
-pub const MAX_LIST_LIMIT: usize = 1000;
-pub const DEFAULT_WAIT_TIMEOUT_SECS: f64 = 25.0;
-pub const MAX_WAIT_TIMEOUT_SECS: f64 = 55.0;
-pub const MAX_WAIT_PATHS: usize = 16;
-pub const DEFAULT_TTL_HOURS: f64 = 24.0;
-pub const MAX_TTL_HOURS: f64 = 120.0;
+pub const DEFAULT_LIST_LIMIT: usize = 50;
+pub const MAX_LIST_LIMIT: usize = 200;
+pub const DEFAULT_RECALL_LIMIT: usize = 10;
+pub const MAX_RECALL_LIMIT: usize = 50;
+pub const DEFAULT_RECALL_CHARS: usize = 4000;
+pub const MAX_RECALL_CHARS: usize = 32000;
+pub const STALE_DAYS: i64 = 90;
 
 pub fn validate_subject(subject: &str) -> Result<(), PidgesError> {
     if subject.trim().is_empty() {
@@ -35,17 +37,43 @@ pub fn validate_subject(subject: &str) -> Result<(), PidgesError> {
     Ok(())
 }
 
-pub fn validate_body(body: &str, limit: usize) -> Result<(), PidgesError> {
-    if body.len() > limit {
+pub fn validate_body(body: &str) -> Result<(), PidgesError> {
+    if body.len() > BODY_LIMIT {
         return Err(PidgesError::too_large(format!(
-            "body is {} bytes; the maximum is {limit} bytes",
+            "body is {} bytes; the maximum is {BODY_LIMIT} bytes",
             body.len()
         )));
     }
     Ok(())
 }
 
-/// Validates that a value is JSON-compatible and within the configured data limits.
+pub fn validate_deprecated_reason(reason: &str) -> Result<(), PidgesError> {
+    let chars = reason.chars().count();
+    if chars > MAX_DEPRECATED_REASON_CHARS {
+        return Err(PidgesError::too_large(format!(
+            "deprecated reason is {chars} characters; the maximum is {MAX_DEPRECATED_REASON_CHARS}"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_sources(sources: &[String]) -> Result<(), PidgesError> {
+    if sources.len() > MAX_SOURCES {
+        return Err(PidgesError::too_large(format!(
+            "sources has {} entries; the maximum is {MAX_SOURCES}",
+            sources.len()
+        )));
+    }
+    for source in sources {
+        if source.chars().count() > MAX_SOURCE_LEN {
+            return Err(PidgesError::too_large(format!(
+                "a source is longer than {MAX_SOURCE_LEN} characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_data(value: &Value) -> Result<(), PidgesError> {
     let depth = data_depth(value, 0);
     if depth > DATA_DEPTH_LIMIT {
@@ -98,18 +126,20 @@ pub fn page_limit(
         })
 }
 
-pub fn wait_timeout(requested: Option<f64>) -> Result<Duration, PidgesError> {
-    let seconds = requested.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS);
-    if !seconds.is_finite() || !(0.0..=MAX_WAIT_TIMEOUT_SECS).contains(&seconds) {
-        return Err(PidgesError::invalid_argument(format!(
-            "timeout_seconds must be between 0 and {MAX_WAIT_TIMEOUT_SECS}; got {seconds}"
-        )));
-    }
-    Ok(Duration::from_secs_f64(seconds))
+pub fn recall_chars(requested: Option<u64>) -> Result<usize, PidgesError> {
+    let Some(value) = requested else {
+        return Ok(DEFAULT_RECALL_CHARS);
+    };
+    usize::try_from(value)
+        .ok()
+        .filter(|value| (1..=MAX_RECALL_CHARS).contains(value))
+        .ok_or_else(|| {
+            PidgesError::invalid_argument(format!(
+                "max_chars must be between 1 and {MAX_RECALL_CHARS}"
+            ))
+        })
 }
 
-/// Checks a rendered Markdown document before it is published, so writes cannot
-/// create files that later fail the reader's size limits.
 pub fn validate_rendered_document(content: &str) -> Result<(), PidgesError> {
     if content.len() > FILE_SIZE_LIMIT {
         return Err(PidgesError::too_large(format!(

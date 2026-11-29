@@ -1,2057 +1,1218 @@
 mod common;
 
-use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::thread::sleep;
+use std::time::Duration;
 
-use common::{error_code, payload, Server};
+use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
-use tempfile::TempDir;
 
-fn temp_store() -> (TempDir, PathBuf) {
-    let dir = TempDir::new().unwrap();
-    let store = dir.path().join("store");
-    (dir, store)
+use common::{error_code, git_commit_count, git_output, git_status, remember_args, Server};
+
+const COLLECTION: &str = "repo-play-pidges";
+
+fn temp_store() -> tempfile::TempDir {
+    tempfile::tempdir().expect("cannot create a temporary directory")
 }
 
-fn post_args(path: &str, sent_by: &str, subject: &str) -> Value {
-    json!({
-        "path": path,
-        "sent_by": sent_by,
-        "subject": subject
-    })
+fn remember(
+    server: &mut Server,
+    collection: &str,
+    key: &str,
+    subject: &str,
+    kind: &str,
+    body: &str,
+) -> Value {
+    let mut arguments = remember_args(collection, key, subject, kind);
+    arguments["body"] = json!(body);
+    server.call("remember", arguments)
 }
 
-fn seconds_between(start: &Value, end: &Value) -> i64 {
-    let start = chrono::DateTime::parse_from_rfc3339(start.as_str().unwrap()).unwrap();
-    let end = chrono::DateTime::parse_from_rfc3339(end.as_str().unwrap()).unwrap();
-    (end - start).num_seconds()
+fn memory_path(store: &Path, collection: &str, key: &str) -> std::path::PathBuf {
+    store
+        .join("vault")
+        .join(collection)
+        .join(format!("{key}.md"))
 }
 
-fn message_ids(value: &Value) -> Vec<String> {
-    value["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|message| message["id"].as_str().unwrap().to_string())
-        .collect()
-}
-
-fn message_file(store: &Path, root: &str, destination: &str, id: &str) -> PathBuf {
-    let directory = store.join(root).join(destination);
-    for entry in fs::read_dir(&directory).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(id) && name.ends_with(".md") {
-            return entry.path();
-        }
-    }
-    panic!("message file for {id} not found in {}", directory.display());
+fn age_memory(store: &Path, collection: &str, key: &str, updated_at: &str, days: i64) {
+    let path = memory_path(store, collection, key);
+    let text = fs::read_to_string(&path).unwrap();
+    let aged =
+        (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let needle = format!("updated_at: \"{updated_at}\"");
+    assert!(
+        text.contains(&needle),
+        "timestamp missing from {}",
+        path.display()
+    );
+    fs::write(
+        &path,
+        text.replace(&needle, &format!("updated_at: \"{aged}\"")),
+    )
+    .unwrap();
 }
 
 #[test]
-fn initialize_and_list_tools() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::spawn(&store);
-    let init = server.initialize("2025-06-18");
-    assert_eq!(init["protocolVersion"], "2025-06-18");
-    assert_eq!(init["serverInfo"]["name"], "pidges");
-    assert_eq!(init["capabilities"]["tools"]["listChanged"], false);
-    assert!(init["instructions"].as_str().unwrap().contains("dm/"));
-    server.notify("notifications/initialized", json!({}));
-
-    let response = server.request("tools/list", json!({}));
-    let tools = response["result"]["tools"].as_array().unwrap();
-    let names: BTreeSet<&str> = tools
+fn publishes_exactly_the_five_tool_memory_surface() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let tools = server.tools();
+    let names = tools
+        .as_array()
+        .unwrap()
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        ["post", "read", "wait", "list", "get", "put", "delete"]
-            .into_iter()
-            .collect()
-    );
-    for tool in tools {
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["remember", "recall", "get", "forget", "list"]);
+    for tool in tools.as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert!(
-            tool["annotations"].is_object(),
-            "missing annotations on {tool}"
-        );
+        assert!(tool["description"].as_str().unwrap().len() > 20);
     }
-}
-
-#[test]
-fn post_read_get_and_references() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let first = server.call(
-        "post",
-        json!({
-            "path": "dm/copilot",
-            "sent_by": "claude-code",
-            "subject": "Please review the API changes",
-            "body": "# Review\n\nI've updated the specification.",
-            "data": {
-                "repository": "provider-data",
-                "pull_request": 142,
-                "review_requested": true,
-                "in_reply_to": "ch/architecture/01ARZ3NDEKTSV4RRFFQ69G5FAV"
-            }
-        }),
-    );
-    let id = first["id"].as_str().unwrap();
-    assert_eq!(id.len(), 26);
-    assert_eq!(first["ref"], format!("dm/copilot/{id}"));
-    assert_eq!(
-        seconds_between(&first["sent_at"], &first["expires_at"]),
-        86400
-    );
-    let ulid = ulid::Ulid::from_string(id).unwrap();
-    let ulid_time: chrono::DateTime<chrono::Utc> = ulid.datetime().into();
-    let sent_at = chrono::DateTime::parse_from_rfc3339(first["sent_at"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        ulid_time.timestamp_millis(),
-        sent_at.timestamp_millis(),
-        "ULID timestamp must match sent_at"
-    );
-
-    let second = server.call("post", post_args("dm/copilot", "copilot", "Second message"));
-    let read = server.call("read", json!({ "path": "dm/copilot" }));
-    let ids = message_ids(&read);
-    assert_eq!(ids.len(), 2);
-    let mut descending = ids.clone();
-    descending.sort();
-    descending.reverse();
-    assert_eq!(ids, descending, "messages must be newest first");
-    assert!(ids.contains(&id.to_string()));
-    assert!(ids.contains(&second["id"].as_str().unwrap().to_string()));
-
-    let message = read["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|message| message["id"] == id)
-        .expect("posted message missing");
-    assert_eq!(message["sent_by"], "claude-code");
-    assert_eq!(message["subject"], "Please review the API changes");
-    assert_eq!(
-        message["body"],
-        "# Review\n\nI've updated the specification."
-    );
-    assert_eq!(message["data"]["pull_request"], 142);
-    assert_eq!(message["revision"].as_str().unwrap().len(), 64);
-
-    let again = server.call("read", json!({ "path": "dm/copilot" }));
-    assert_eq!(message_ids(&again), ids, "reads must be non-destructive");
-
-    let got = server.call("get", json!({ "ref": first["ref"] }));
-    assert_eq!(got["id"], id);
-    assert_eq!(got["data"], message["data"]);
-
-    let reply = server.call(
-        "post",
-        json!({
-            "path": "dm/claude-code",
-            "sent_by": "copilot",
-            "subject": "Re: Please review the API changes",
-            "data": { "in_reply_to": first["ref"] }
-        }),
-    );
-    let reply = server.call("get", json!({ "ref": reply["ref"] }));
-    assert_eq!(reply["data"]["in_reply_to"], first["ref"]);
-
-    let missing = server.call(
-        "get",
-        json!({ "ref": "dm/copilot/01ARZ3NDEKTSV4RRFFQ69G5FAV" }),
-    );
-    assert_eq!(missing, Value::Null);
-
-    let invalid = server.call_error("get", json!({ "ref": "dm/copilot/not-a-ulid" }));
-    assert_eq!(error_code(&invalid), "invalid_path");
-
-    let empty = server.call("read", json!({ "path": "ch/never-used" }));
-    assert_eq!(empty["messages"], json!([]));
-    assert_eq!(empty["next_cursor"], Value::Null);
-
-    let channel = server.call(
-        "post",
-        json!({
-            "path": "ch/architecture",
-            "sent_by": "claude-code",
-            "subject": "Module boundaries"
-        }),
-    );
-    let channel_read = server.call("read", json!({ "path": "ch/architecture" }));
-    assert_eq!(
-        message_ids(&channel_read),
-        vec![channel["id"].as_str().unwrap().to_string()]
-    );
-}
-
-#[test]
-fn message_ttl_and_expiry() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let default_ttl = server.call("post", post_args("dm/ttl", "a", "Default"));
-    assert_eq!(
-        seconds_between(&default_ttl["sent_at"], &default_ttl["expires_at"]),
-        86400
-    );
-
-    let max_ttl = server.call(
-        "post",
-        json!({
-            "path": "dm/ttl",
-            "sent_by": "a",
-            "subject": "Maximum",
-            "ttl_hours": 120
-        }),
-    );
-    assert_eq!(
-        seconds_between(&max_ttl["sent_at"], &max_ttl["expires_at"]),
-        120 * 3600
-    );
-
-    for ttl in [json!(0), json!(-1), json!(120.5), json!(0.000_000_1)] {
-        let error = server.call_error(
-            "post",
-            json!({
-                "path": "dm/ttl",
-                "sent_by": "a",
-                "subject": "Bad TTL",
-                "ttl_hours": ttl
-            }),
-        );
-        assert_eq!(error_code(&error), "invalid_ttl", "ttl: {ttl}");
-    }
-
-    let short = server.call(
-        "post",
-        json!({
-            "path": "dm/ttl",
-            "sent_by": "a",
-            "subject": "Expires soon",
-            "ttl_hours": 1
-        }),
-    );
-    let id = short["id"].as_str().unwrap();
-    let path = message_file(&store, "dm", "ttl", id);
-    let content = fs::read_to_string(&path).unwrap();
-    let old = format!("expires_at: \"{}\"", short["expires_at"].as_str().unwrap());
-    assert!(content.contains(&old));
-    fs::write(
-        &path,
-        content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
-    )
-    .unwrap();
-
-    let read = server.call("read", json!({ "path": "dm/ttl" }));
-    assert!(!message_ids(&read).contains(&id.to_string()));
-    assert_eq!(
-        server.call("get", json!({ "ref": short["ref"] })),
-        Value::Null
-    );
-    assert!(
-        !path.exists(),
-        "expired message should be cleaned up on get"
-    );
-}
-
-#[test]
-fn input_validation() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let cases = [
-        (
-            json!({"path": "kb/java", "sent_by": "a", "subject": "s"}),
-            "invalid_path",
-        ),
-        (
-            json!({"path": "dm/a/b", "sent_by": "a", "subject": "s"}),
-            "invalid_path",
-        ),
-        (
-            json!({"path": "dm/Bad_Name", "sent_by": "a", "subject": "s"}),
-            "invalid_name",
-        ),
-        (
-            json!({"path": "dm/con", "sent_by": "a", "subject": "s"}),
-            "invalid_name",
-        ),
-        (
-            json!({"path": "dm/x", "sent_by": "Not Valid", "subject": "s"}),
-            "invalid_name",
-        ),
-        (
-            json!({"path": "dm/x", "sent_by": "a", "subject": ""}),
-            "invalid_argument",
-        ),
-        (
-            json!({"path": "dm/x", "sent_by": "a", "subject": "x".repeat(257)}),
-            "too_large",
-        ),
-        (
-            json!({"path": "dm/x", "sent_by": "a", "subject": "s", "body": "x".repeat(64 * 1024 + 1)}),
-            "too_large",
-        ),
-        (
-            json!({"path": "dm/x", "sent_by": "a", "subject": "s", "data": "x".repeat(64 * 1024)}),
-            "too_large",
-        ),
-    ];
-
-    for (arguments, expected) in cases {
-        let error = server.call_error("post", arguments);
-        assert_eq!(error_code(&error), expected, "{error}");
-    }
-
-    let mut deep = json!(null);
-    for _ in 0..33 {
-        deep = json!([deep]);
-    }
-    let error = server.call_error(
-        "post",
-        json!({
-            "path": "dm/x",
-            "sent_by": "a",
-            "subject": "s",
-            "data": deep
-        }),
-    );
-    assert_eq!(error_code(&error), "invalid_data");
-
-    let error = server.call_error(
-        "post",
-        json!({
-            "path": "dm/x",
-            "sent_by": "a",
-            "subject": "s",
-            "ttl_hours": 121
-        }),
-    );
-    assert_eq!(error_code(&error), "invalid_ttl");
-
-    for limit in [0, 201] {
-        let error = server.call_error("read", json!({"path": "dm/x", "limit": limit}));
-        assert_eq!(error_code(&error), "invalid_argument");
-    }
-    let error = server.call_error("list", json!({"root": "nope"}));
-    assert_eq!(error_code(&error), "invalid_argument");
-    let error = server.call_error("list", json!({"root": "dm", "name": "x"}));
-    assert_eq!(error_code(&error), "invalid_argument");
-    let error = server.call_error(
-        "put",
-        json!({"path": "ch/x", "key": "k", "sent_by": "a", "subject": "s"}),
-    );
-    assert_eq!(error_code(&error), "invalid_path");
-    let error = server.call_error(
-        "put",
-        json!({"path": "kb/x", "key": "Bad", "sent_by": "a", "subject": "s"}),
-    );
-    assert_eq!(error_code(&error), "invalid_name");
-    let error = server.call_error("delete", json!({"ref": "dm/x"}));
-    assert_eq!(error_code(&error), "invalid_path");
-    let error = server.call_error(
-        "post",
-        json!({"path": "dm/x", "sent_by": "a", "subject": "s", "extra": 1}),
-    );
-    assert_eq!(error_code(&error), "invalid_argument");
-}
-
-#[test]
-fn knowledge_crud_and_revisions() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let created = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "gradle-conventions",
-            "sent_by": "claude-code",
-            "subject": "Gradle conventions",
-            "body": "Use the Gradle wrapper for builds.\n",
-            "data": {"java_version": 25}
-        }),
-    );
-    let revision = created["revision"].as_str().unwrap().to_string();
-    assert_eq!(revision.len(), 64);
-    assert_eq!(created["ref"], "kb/java/gradle-conventions");
-
-    let entry = server.call("get", json!({ "ref": created["ref"] }));
-    assert_eq!(entry["key"], "gradle-conventions");
-    assert_eq!(entry["subject"], "Gradle conventions");
-    assert_eq!(entry["updated_by"], "claude-code");
-    assert_eq!(entry["body"], "Use the Gradle wrapper for builds.\n");
-    assert_eq!(entry["data"]["java_version"], 25);
-    assert_eq!(entry["revision"], revision);
-    assert!(entry.get("expires_at").is_none());
-
-    let stale = server.call_error(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "gradle-conventions",
-            "sent_by": "copilot",
-            "subject": "Replacement",
-            "expected_revision": "0000000000000000000000000000000000000000000000000000000000000000"
-        }),
-    );
-    assert_eq!(error_code(&stale), "stale_revision");
-
-    let replaced = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "gradle-conventions",
-            "sent_by": "copilot",
-            "subject": "Replacement",
-            "body": "Updated.",
-            "expected_revision": revision
-        }),
-    );
-    let current = replaced["revision"].as_str().unwrap().to_string();
-    assert_ne!(current, revision);
-
-    let stale_again = server.call_error(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "gradle-conventions",
-            "sent_by": "copilot",
-            "subject": "Stale",
-            "expected_revision": revision
-        }),
-    );
-    assert_eq!(error_code(&stale_again), "stale_revision");
-
-    let create_only_conflict = server.call_error(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "gradle-conventions",
-            "sent_by": "copilot",
-            "subject": "Create only",
-            "expected_revision": null
-        }),
-    );
-    assert_eq!(error_code(&create_only_conflict), "stale_revision");
-
-    let created_only = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "formatting",
-            "sent_by": "copilot",
-            "subject": "Formatting",
-            "expected_revision": null
-        }),
-    );
-    assert_eq!(created_only["ref"], "kb/java/formatting");
-
-    let missing_revision = server.call_error(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "missing",
-            "sent_by": "a",
-            "subject": "s",
-            "expected_revision": "abc"
-        }),
-    );
-    assert_eq!(error_code(&missing_revision), "stale_revision");
-
-    let with_null = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "with-null",
-            "sent_by": "a",
-            "subject": "Null data",
-            "data": null
-        }),
-    );
-    let without_data = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "without-data",
-            "sent_by": "a",
-            "subject": "No data"
-        }),
-    );
-    let with_null = server.call("get", json!({ "ref": with_null["ref"] }));
-    assert_eq!(with_null["data"], Value::Null);
-    let without_data = server.call("get", json!({ "ref": without_data["ref"] }));
-    assert!(without_data.get("data").is_none());
-
-    let wrong_delete = server.call_error(
-        "delete",
-        json!({ "ref": created["ref"], "expected_revision": revision }),
-    );
-    assert_eq!(error_code(&wrong_delete), "stale_revision");
-
-    let deleted = server.call(
-        "delete",
-        json!({ "ref": created["ref"], "expected_revision": current }),
-    );
-    assert_eq!(deleted["deleted"], true);
-    assert_eq!(
-        server.call("get", json!({ "ref": created["ref"] })),
-        Value::Null
-    );
-    let deleted_again = server.call("delete", json!({ "ref": created["ref"] }));
-    assert_eq!(deleted_again["deleted"], false);
-
-    let listed = server.call("list", json!({"root": "kb", "name": "java"}));
-    let keys: Vec<&str> = listed["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_str().unwrap())
-        .collect();
-    assert!(keys.contains(&"formatting"));
-    assert!(keys.contains(&"with-null"));
-    assert!(keys.contains(&"without-data"));
-    assert!(!keys.contains(&"gradle-conventions"));
-
-    let ttl_error = server.call_error(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "no-ttl",
-            "sent_by": "agent",
-            "subject": "No TTL",
-            "ttl_hours": 1
-        }),
-    );
-    assert_eq!(error_code(&ttl_error), "invalid_argument");
-
-    let expiring = server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "expiry-test",
-            "sent_by": "agent",
-            "subject": "Expiry test",
-            "body": "should reject expires_at"
-        }),
-    );
-    let path = store.join("kb").join("java").join("expiry-test.md");
-    let text = fs::read_to_string(&path).unwrap();
-    let text = text.replacen(
-        "\n---\n",
-        "\nexpires_at: \"2099-01-01T00:00:00.000Z\"\n---\n",
-        1,
-    );
-    fs::write(&path, text).unwrap();
-    let error = server.call_error("get", json!({ "ref": expiring["ref"] }));
-    assert_eq!(error_code(&error), "yaml_error");
-}
-
-#[test]
-fn list_and_pagination() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    for destination in ["a", "b", "c", "d"] {
-        server.call(
-            "post",
-            post_args(&format!("dm/{destination}"), "agent", destination),
-        );
-    }
-    server.call("post", post_args("ch/topic", "agent", "topic"));
-
-    let page1 = server.call("list", json!({"root": "dm", "limit": 2}));
-    assert_eq!(page1["entries"], json!(["a", "b"]));
-    assert_eq!(page1["next_cursor"], "b");
-    let page2 = server.call(
-        "list",
-        json!({"root": "dm", "limit": 2, "cursor": page1["next_cursor"]}),
-    );
-    assert_eq!(page2["entries"], json!(["c", "d"]));
-    assert_eq!(page2["next_cursor"], Value::Null);
-
-    let ch = server.call("list", json!({"root": "ch"}));
-    assert_eq!(ch["entries"], json!(["topic"]));
-
-    server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "one",
-            "sent_by": "a",
-            "subject": "One"
-        }),
-    );
-    server.call(
-        "put",
-        json!({
-            "path": "kb/java",
-            "key": "two",
-            "sent_by": "a",
-            "subject": "Two"
-        }),
-    );
-    server.call(
-        "put",
-        json!({
-            "path": "kb/provider-data",
-            "key": "three",
-            "sent_by": "a",
-            "subject": "Three"
-        }),
-    );
-
-    let roots = server.call("list", json!({"root": "kb"}));
-    assert_eq!(roots["entries"], json!(["java", "provider-data"]));
-
-    let keys1 = server.call("list", json!({"root": "kb", "name": "java", "limit": 1}));
-    assert_eq!(keys1["entries"], json!(["one"]));
-    assert_eq!(keys1["next_cursor"], "one");
-    let keys2 = server.call(
-        "list",
-        json!({"root": "kb", "name": "java", "limit": 1, "cursor": keys1["next_cursor"]}),
-    );
-    assert_eq!(keys2["entries"], json!(["two"]));
-    assert_eq!(keys2["next_cursor"], Value::Null);
-
-    let message = server.call("read", json!({"path": "dm/a"}));
-    let id = message["messages"][0]["id"].as_str().unwrap();
-    server.call("delete", json!({ "ref": format!("dm/a/{id}") }));
-    let after_delete = server.call("list", json!({"root": "dm"}));
-    assert!(
-        after_delete["entries"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("a")),
-        "empty destinations remain discoverable"
-    );
-}
-
-#[test]
-fn read_pagination() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let mut posted = BTreeSet::new();
-    for index in 0..5 {
-        let message = server.call(
-            "post",
-            post_args("ch/log", "agent", &format!("Message {index}")),
-        );
-        posted.insert(message["id"].as_str().unwrap().to_string());
-    }
-
-    let mut seen = BTreeSet::new();
-    let mut cursor: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let mut arguments = json!({"path": "ch/log", "limit": 2});
-        if let Some(cursor) = &cursor {
-            arguments["before"] = json!(cursor);
-        }
-        let page = server.call("read", arguments);
-        pages += 1;
-        for id in message_ids(&page) {
-            assert!(seen.insert(id), "duplicate message across pages");
-        }
-        cursor = page["next_cursor"].as_str().map(str::to_string);
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(pages, 3);
-    assert_eq!(seen, posted);
-
-    let error = server.call_error("read", json!({"path": "ch/log", "before": "nope"}));
-    assert_eq!(error_code(&error), "invalid_argument");
-}
-
-#[test]
-fn json_data_round_trips() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let data = json!({
-        "unicode": "héllo 世界 ✓",
-        "null": null,
-        "array": [1, 2.5, true, false, "yes"],
-        "ambiguous": [
-            "yes", "no", "null", "~", "true", "2026-11-27T09:00:00Z",
-            "0x10", "0o17", "1e3", "-0x10", "# hash", "- dash", "a: b",
-            "*alias", "&anchor", "!tag", "007", "1_000"
-        ],
-        "numbers": {
-            "i64_min": i64::MIN,
-            "u64_max": u64::MAX,
-            "float": 1.25,
-            "small": 5e-324,
-            "big": 1e300
-        },
-        "keys": {
-            "quoted \"key\"": "v",
-            "unicode-🔑": "w",
-            "control\u{1}": "x"
-        },
-        "controls": ["\u{7f}", "\u{85}", "\u{1}"]
-    });
-    let message = server.call(
-        "post",
-        json!({
-            "path": "ch/data",
-            "sent_by": "agent",
-            "subject": "Structured data",
-            "data": data
-        }),
-    );
-    let read = server.call("read", json!({"path": "ch/data"}));
-    assert_eq!(read["messages"][0]["data"], data);
-    let got = server.call("get", json!({ "ref": message["ref"] }));
-    assert_eq!(got["data"], data);
-
-    let null_message = server.call(
-        "post",
-        json!({
-            "path": "ch/data",
-            "sent_by": "agent",
-            "subject": "Explicit null",
-            "data": null
-        }),
-    );
-    let no_data_message = server.call("post", post_args("ch/data", "agent", "No data"));
-    let explicit = server.call("get", json!({ "ref": null_message["ref"] }));
-    assert_eq!(explicit["data"], Value::Null);
-    let absent = server.call("get", json!({ "ref": no_data_message["ref"] }));
-    assert!(absent.get("data").is_none());
-
-    let entry = server.call(
-        "put",
-        json!({
-            "path": "kb/data",
-            "key": "round-trip",
-            "sent_by": "agent",
-            "subject": "Structured knowledge",
-            "data": data
-        }),
-    );
-    let entry = server.call("get", json!({ "ref": entry["ref"] }));
-    assert_eq!(entry["data"], data);
-}
-
-#[test]
-fn restart_persistence() {
-    let (_dir, store) = temp_store();
-    let message;
-    let entry;
-    {
-        let mut server = Server::start(&store);
-        message = server.call(
-            "post",
-            json!({
-                "path": "ch/restart",
-                "sent_by": "agent",
-                "subject": "Survives restart",
-                "body": "Still here."
-            }),
-        );
-        entry = server.call(
-            "put",
-            json!({
-                "path": "kb/restart",
-                "key": "state",
-                "sent_by": "agent",
-                "subject": "Persistent",
-                "body": "Remains."
-            }),
-        );
-    }
-
-    let mut server = Server::start(&store);
-    let read = server.call("read", json!({"path": "ch/restart"}));
-    assert_eq!(read["messages"][0]["id"], message["id"]);
-    assert_eq!(read["messages"][0]["body"], "Still here.");
-    assert_eq!(
-        server.call("get", json!({ "ref": message["ref"] }))["body"],
-        "Still here."
-    );
-    assert_eq!(
-        server.call("get", json!({ "ref": entry["ref"] }))["body"],
-        "Remains."
-    );
-    let roots = server.call("list", json!({"root": "kb"}));
-    assert!(roots["entries"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("restart")));
-}
-
-#[test]
-fn concurrent_posts_from_twenty_processes() {
-    let (_dir, store) = temp_store();
-    let mut handles = Vec::new();
-    for index in 0..20 {
-        let store = store.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut server = Server::start(&store);
-            let message = server.call(
-                "post",
-                post_args(
-                    "ch/concurrent",
-                    &format!("agent-{index}"),
-                    &format!("Concurrent {index}"),
-                ),
-            );
-            message["id"].as_str().unwrap().to_string()
-        }));
-    }
-    let posted: BTreeSet<String> = handles
-        .into_iter()
-        .map(|handle| handle.join().expect("posting thread panicked"))
-        .collect();
-    assert_eq!(posted.len(), 20);
-
-    let mut server = Server::start(&store);
-    let read = server.call("read", json!({"path": "ch/concurrent", "limit": 200}));
-    let seen: BTreeSet<String> = message_ids(&read).into_iter().collect();
-    assert_eq!(seen, posted, "lost or overwritten messages");
-
-    let files: Vec<String> = fs::read_dir(store.join("ch").join("concurrent"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
-        .filter(|name| name.ends_with(".md"))
-        .collect();
-    assert_eq!(files.len(), 20);
-    for id in &posted {
-        assert!(
-            files.iter().any(|name| name.starts_with(id)),
-            "missing file for {id}"
-        );
-    }
-}
-
-#[test]
-fn concurrent_create_only_puts_choose_one_winner() {
-    let (_dir, store) = temp_store();
-    let mut handles = Vec::new();
-    for index in 0..5 {
-        let store = store.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut server = Server::start(&store);
-            let result = server.call_raw(
-                "put",
-                json!({
-                    "path": "kb/race",
-                    "key": "singleton",
-                    "sent_by": format!("agent-{index}"),
-                    "subject": "Only one",
-                    "expected_revision": null
-                }),
-            );
-            payload(&result)
-        }));
-    }
-    let outcomes: Vec<Value> = handles
-        .into_iter()
-        .map(|handle| handle.join().expect("putting thread panicked"))
-        .collect();
-    let winners = outcomes
-        .iter()
-        .filter(|payload| payload.get("error").is_none())
-        .count();
-    let conflicts = outcomes
-        .iter()
-        .filter(|payload| payload.get("error").is_some())
-        .filter(|payload| error_code(payload) == "stale_revision")
-        .count();
-    assert_eq!(winners, 1, "outcomes: {outcomes:?}");
-    assert_eq!(conflicts, 4, "outcomes: {outcomes:?}");
-
-    let mut server = Server::start(&store);
-    let entry = server.call("get", json!({ "ref": "kb/race/singleton" }));
-    assert_eq!(entry["key"], "singleton");
-}
-
-#[test]
-fn concurrent_reads_deletes_and_posts_do_not_crash() {
-    let (_dir, store) = temp_store();
-    let mut setup = Server::start(&store);
-    let mut ids = Vec::new();
-    for index in 0..30 {
-        let message = setup.call(
-            "post",
-            post_args("ch/race", "seed", &format!("Seed {index}")),
-        );
-        ids.push(message["id"].as_str().unwrap().to_string());
-    }
-    drop(setup);
-    let ids = std::sync::Arc::new(ids);
-
-    let mut handles = Vec::new();
-    for worker in 0..9 {
-        let store = store.clone();
-        let ids = ids.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut server = Server::start(&store);
-            for round in 0..5 {
-                match worker % 3 {
-                    0 => {
-                        let page = server.call("read", json!({"path": "ch/race", "limit": 200}));
-                        for message in page["messages"].as_array().unwrap() {
-                            assert!(message["id"].is_string());
-                        }
-                    }
-                    1 => {
-                        server.call(
-                            "post",
-                            post_args(
-                                "ch/race",
-                                &format!("writer-{worker}"),
-                                &format!("Race {worker}-{round}"),
-                            ),
-                        );
-                    }
-                    2 => {
-                        let index = (worker * 5 + round) % ids.len();
-                        let result = server.call_raw(
-                            "delete",
-                            json!({ "ref": format!("ch/race/{}", ids[index]) }),
-                        );
-                        assert_eq!(result["isError"], false, "{result}");
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }));
-    }
-    for handle in handles {
-        handle.join().expect("race worker panicked");
-    }
-
-    let mut server = Server::start(&store);
-    let page = server.call("read", json!({"path": "ch/race", "limit": 200}));
-    assert!(page["messages"].is_array());
-}
-
-#[test]
-fn cleans_up_stale_temporary_files() {
-    use std::time::{Duration, SystemTime};
-
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    server.call("post", post_args("ch/temp", "agent", "Seed"));
-
-    let directory = store.join("ch").join("temp");
-    let stale = directory.join(".pidges-999-OLD.tmp");
-    fs::write(&stale, "junk").unwrap();
-    let old = SystemTime::now() - Duration::from_secs(7200);
-    let file = fs::OpenOptions::new().write(true).open(&stale).unwrap();
-    file.set_times(fs::FileTimes::new().set_modified(old))
-        .unwrap();
-    drop(file);
-
-    server.call("post", post_args("ch/temp", "agent", "Second message"));
-    server.call("read", json!({"path": "ch/temp"}));
-    assert!(!stale.exists(), "stale temporary file was not removed");
-
-    let fresh = directory.join(".pidges-999-NEW.tmp");
-    fs::write(&fresh, "junk").unwrap();
-    let read = server.call("read", json!({"path": "ch/temp"}));
-    assert_eq!(message_ids(&read).len(), 2);
-    let listed = server.call("list", json!({"root": "ch"}));
-    assert!(listed["entries"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("temp")));
-    fs::remove_file(&fresh).ok();
-}
-
-#[test]
-fn delete_revision_guards() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let message = server.call("post", post_args("ch/delete", "agent", "Delete me"));
-    let entry = server.call("get", json!({ "ref": message["ref"] }));
-    let revision = entry["revision"].as_str().unwrap().to_string();
-
-    let stale = server.call_error(
-        "delete",
-        json!({
-            "ref": message["ref"],
-            "expected_revision": "0".repeat(64)
-        }),
-    );
-    assert_eq!(error_code(&stale), "stale_revision");
-
-    let deleted = server.call(
-        "delete",
-        json!({ "ref": message["ref"], "expected_revision": revision }),
-    );
-    assert_eq!(deleted["deleted"], true);
-    let again = server.call(
-        "delete",
-        json!({ "ref": message["ref"], "expected_revision": revision }),
-    );
-    assert_eq!(again["deleted"], false);
-
-    let missing = server.call(
-        "delete",
-        json!({ "ref": "kb/delete/missing", "expected_revision": revision }),
-    );
-    assert_eq!(missing["deleted"], false);
-
-    let null_revision = server.call_error(
-        "delete",
-        json!({ "ref": message["ref"], "expected_revision": null }),
-    );
-    assert_eq!(error_code(&null_revision), "invalid_argument");
-}
-
-#[test]
-fn rapid_posts_are_monotonic_within_one_process() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let first = server.call("post", post_args("ch/rapid", "agent", "First"));
-    let second = server.call("post", post_args("ch/rapid", "agent", "Second"));
-    assert!(
-        second["id"].as_str().unwrap() > first["id"].as_str().unwrap(),
-        "same-process ULIDs must be monotonic"
-    );
-    let read = server.call("read", json!({"path": "ch/rapid"}));
-    assert_eq!(
-        message_ids(&read),
-        vec![
-            second["id"].as_str().unwrap().to_string(),
-            first["id"].as_str().unwrap().to_string()
-        ]
-    );
-}
-
-#[test]
-fn failed_mutations_do_not_create_destinations() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let stale = server.call_error(
-        "put",
-        json!({
-            "path": "kb/new-collection",
-            "key": "entry",
-            "sent_by": "agent",
-            "subject": "Stale",
-            "expected_revision": "0".repeat(64)
-        }),
-    );
-    assert_eq!(error_code(&stale), "stale_revision");
-    assert!(!store.join("kb").join("new-collection").exists());
-
-    let too_big = server.call_error(
-        "put",
-        json!({
-            "path": "kb/too-big",
-            "key": "entry",
-            "sent_by": "agent",
-            "subject": "Too big",
-            "body": "x".repeat(256 * 1024 + 1)
-        }),
-    );
-    assert_eq!(error_code(&too_big), "too_large");
-    assert!(!store.join("kb").join("too-big").exists());
-
-    let mut data = json!((0..2000).collect::<Vec<u32>>());
-    for _ in 0..31 {
-        data = json!([data]);
-    }
-    let too_big = server.call_error(
-        "post",
-        json!({
-            "path": "dm/oversized",
-            "sent_by": "agent",
-            "subject": "Expanded",
-            "data": data
-        }),
-    );
-    assert_eq!(error_code(&too_big), "too_large");
-    assert!(!store.join("dm").join("oversized").exists());
-}
-
-#[test]
-fn deleting_an_expired_message_returns_false() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let message = server.call(
-        "post",
-        json!({
-            "path": "dm/expired-delete",
-            "sent_by": "agent",
-            "subject": "Expired",
-            "ttl_hours": 1
-        }),
-    );
-    let id = message["id"].as_str().unwrap();
-    let path = message_file(&store, "dm", "expired-delete", id);
-    let content = fs::read_to_string(&path).unwrap();
-    let old = format!(
-        "expires_at: \"{}\"",
-        message["expires_at"].as_str().unwrap()
-    );
-    fs::write(
-        &path,
-        content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
-    )
-    .unwrap();
-    let deleted = server.call(
-        "delete",
-        json!({
-            "ref": message["ref"],
-            "expected_revision": "0".repeat(64)
-        }),
-    );
-    assert_eq!(deleted["deleted"], false);
-    assert!(!path.exists(), "expired file should still be cleaned up");
-}
-
-#[test]
-fn ambiguous_identifier_names_round_trip() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let message = server.call(
-        "post",
-        json!({
-            "path": "dm/true",
-            "sent_by": "0",
-            "subject": "Ambiguous sender",
-            "body": "Still readable."
-        }),
-    );
-    let got = server.call("get", json!({ "ref": message["ref"] }));
-    assert_eq!(got["sent_by"], "0");
-    assert_eq!(got["body"], "Still readable.");
-    let read = server.call("read", json!({ "path": "dm/true" }));
-    assert_eq!(read["messages"][0]["sent_by"], "0");
-
-    let entry = server.call(
-        "put",
-        json!({
-            "path": "kb/true",
-            "key": "null",
-            "sent_by": "0",
-            "subject": "Ambiguous key",
-            "body": "Still readable."
-        }),
-    );
-    let got = server.call("get", json!({ "ref": entry["ref"] }));
-    assert_eq!(got["key"], "null");
-    assert_eq!(got["updated_by"], "0");
-}
-
-#[test]
-fn read_after_and_wait_immediate() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let first = server.call("post", post_args("ch/wait-test", "agent", "First"));
-    let second = server.call("post", post_args("ch/wait-test", "agent", "Second"));
-    let read = server.call("read", json!({"path": "ch/wait-test"}));
-    let ids = message_ids(&read);
-    assert_eq!(ids.len(), 2);
-    let oldest = ids.last().unwrap().clone();
-    let newest = ids.first().unwrap().clone();
-
-    let after = server.call("read", json!({"path": "ch/wait-test", "after": oldest}));
-    assert_eq!(message_ids(&after), vec![newest.clone()]);
-
-    let both = server.call_error(
-        "read",
-        json!({"path": "ch/wait-test", "before": oldest, "after": newest}),
-    );
-    assert_eq!(error_code(&both), "invalid_argument");
-
-    let wait = server.call(
-        "wait",
-        json!({"paths": ["ch/wait-test"], "after": oldest, "timeout_seconds": 0}),
-    );
-    assert_eq!(wait["timed_out"], false);
-    assert_eq!(wait["cancelled"], false);
-    assert_eq!(message_ids(&wait), vec![newest.clone()]);
-    assert_eq!(wait["cursor"], newest);
-    assert_eq!(first["id"].as_str().unwrap().len(), 26);
-    assert_eq!(second["id"].as_str().unwrap().len(), 26);
-
-    let empty = server.call(
-        "wait",
-        json!({"paths": ["ch/wait-empty"], "timeout_seconds": 0}),
-    );
-    assert_eq!(empty["messages"], json!([]));
-    assert_eq!(empty["timed_out"], true);
-    assert_eq!(empty["cancelled"], false);
-    assert_eq!(empty["cursor"], Value::Null);
-}
-
-#[test]
-fn wait_blocks_for_a_message_across_paths() {
-    let (_dir, store) = temp_store();
-    let mut waiter = Server::start(&store);
-    let mut poster = Server::start(&store);
-    let wait_id = waiter.send_request(
-        "tools/call",
-        json!({
-            "name": "wait",
-            "arguments": {
-                "paths": ["dm/waiter", "ch/new"],
-                "timeout_seconds": 5
-            }
-        }),
-    );
-    std::thread::sleep(Duration::from_millis(300));
-    let posted = poster.call("post", post_args("ch/new", "poster", "Wake up"));
-    let response = waiter.read_until_id(&wait_id);
-    assert!(response.get("error").is_none(), "{response}");
-    let result = payload(&response["result"]);
-    assert_eq!(result["timed_out"], false);
-    assert_eq!(result["cancelled"], false);
-    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(result["messages"][0]["ref"], posted["ref"]);
-    assert_eq!(result["cursor"], posted["id"]);
-}
-
-#[test]
-fn wait_timeout_and_validation() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let timeout = server.call("wait", json!({"paths": ["dm/never"], "timeout_seconds": 0}));
-    assert_eq!(timeout["messages"], json!([]));
-    assert_eq!(timeout["timed_out"], true);
-
-    let cases = [
-        json!({"paths": []}),
-        json!({"paths": ["kb/java"]}),
-        json!({"paths": ["dm/x"], "timeout_seconds": 56}),
-        json!({"paths": ["dm/x"], "timeout_seconds": -1}),
-        json!({"paths": ["dm/x"], "after": "not-a-ulid"}),
-        json!({"paths": ["dm/x"], "limit": 0}),
-        json!({"paths": ["dm/x"], "limit": 201}),
-    ];
-    for arguments in cases {
-        let error = server.call_error("wait", arguments.clone());
-        let code = error_code(&error);
-        assert!(
-            code == "invalid_argument" || code == "invalid_path",
-            "unexpected {code} for {arguments}"
-        );
-    }
-
-    let paths: Vec<String> = (0..17).map(|index| format!("dm/x-{index}")).collect();
-    let error = server.call_error("wait", json!({"paths": paths}));
-    assert_eq!(error_code(&error), "invalid_argument");
-}
-
-#[test]
-fn wait_can_be_cancelled_and_ping_still_answers() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let wait_id = server.send_request(
-        "tools/call",
-        json!({
-            "name": "wait",
-            "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
-        }),
-    );
-    let ping_id = server.send_request("ping", json!({}));
-    let ping = server.read_until_id(&ping_id);
-    assert_eq!(ping["result"], json!({}));
-
-    server.cancel_request(&wait_id);
-    let response = server.read_until_id(&wait_id);
-    assert!(response.get("error").is_none(), "{response}");
-    let result = payload(&response["result"]);
-    assert_eq!(result["cancelled"], true);
-    assert_eq!(result["timed_out"], false);
-    assert_eq!(result["messages"], json!([]));
-}
-
-#[test]
-fn wait_ignores_expired_messages() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let message = server.call(
-        "post",
-        json!({
-            "path": "dm/expired",
-            "sent_by": "agent",
-            "subject": "Expired",
-            "ttl_hours": 1
-        }),
-    );
-    let id = message["id"].as_str().unwrap();
-    let path = message_file(&store, "dm", "expired", id);
-    let content = fs::read_to_string(&path).unwrap();
-    let old = format!(
-        "expires_at: \"{}\"",
-        message["expires_at"].as_str().unwrap()
-    );
-    fs::write(
-        &path,
-        content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
-    )
-    .unwrap();
-
-    let result = server.call(
-        "wait",
-        json!({"paths": ["dm/expired"], "timeout_seconds": 0}),
-    );
-    assert_eq!(result["messages"], json!([]));
-    assert_eq!(result["timed_out"], true);
-}
-
-#[test]
-fn after_cursors_catch_up_without_losing_messages() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let base = server.call("post", post_args("ch/burst", "agent", "Base"));
-    std::thread::sleep(Duration::from_millis(2));
-    let mut expected = Vec::new();
-    for index in 0..5 {
-        let message = server.call(
-            "post",
-            post_args("ch/burst", "agent", &format!("Burst {index}")),
-        );
-        expected.push(message["id"].as_str().unwrap().to_string());
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    expected.sort();
-
-    let mut seen = Vec::new();
-    let mut after = base["id"].as_str().unwrap().to_string();
-    loop {
-        let page = server.call(
-            "read",
-            json!({"path": "ch/burst", "after": after, "limit": 2}),
-        );
-        let ids = message_ids(&page);
-        if ids.is_empty() {
-            break;
-        }
-        seen.extend(ids);
-        match page["next_cursor"].as_str() {
-            Some(cursor) => after = cursor.to_string(),
-            None => break,
-        }
-    }
-    seen.sort();
-    assert_eq!(seen, expected, "read after cursor lost messages");
-
-    let mut seen = Vec::new();
-    let mut after = base["id"].as_str().unwrap().to_string();
-    loop {
-        let page = server.call(
-            "wait",
-            json!({
-                "paths": ["ch/burst"],
-                "after": after,
-                "limit": 2,
-                "timeout_seconds": 0
-            }),
-        );
-        let ids = message_ids(&page);
-        if ids.is_empty() {
-            break;
-        }
-        seen.extend(ids);
-        match page["cursor"].as_str() {
-            Some(cursor) => after = cursor.to_string(),
-            None => break,
-        }
-    }
-    seen.sort();
-    assert_eq!(seen, expected, "wait after cursor lost messages");
-}
-
-#[test]
-fn wait_rejects_duplicate_in_flight_request_ids() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let wait_id = server.send_request(
-        "tools/call",
-        json!({
-            "name": "wait",
-            "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
-        }),
-    );
-    server.send_raw(
-        &serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": wait_id,
-            "method": "tools/call",
-            "params": {
-                "name": "wait",
-                "arguments": {"paths": ["dm/never"], "timeout_seconds": 30}
-            }
-        }))
-        .unwrap(),
-    );
-    let duplicate = server.read_until_id(&wait_id);
-    assert_eq!(duplicate["error"]["code"], -32600);
-    server.cancel_request(&wait_id);
-    let response = server.read_until_id(&wait_id);
-    assert!(response.get("error").is_none(), "{response}");
-    assert_eq!(payload(&response["result"])["cancelled"], true);
-}
-
-#[test]
-fn wait_timed_timeout_is_observed() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let started = Instant::now();
-    let result = server.call(
-        "wait",
-        json!({"paths": ["dm/never"], "timeout_seconds": 0.2}),
-    );
-    let elapsed = started.elapsed();
-    assert_eq!(result["timed_out"], true);
-    assert_eq!(result["messages"], json!([]));
-    assert!(
-        elapsed >= Duration::from_millis(150),
-        "wait returned before its timeout: {elapsed:?}"
-    );
-}
-
-#[test]
-fn wait_catches_up_across_multiple_paths() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let base = server.call("post", post_args("ch/base", "agent", "Base"));
-    std::thread::sleep(Duration::from_millis(2));
-    let mut expected = Vec::new();
-    for index in 0..3 {
-        for path in ["ch/catch-a", "ch/catch-b"] {
-            let message = server.call("post", post_args(path, "agent", &format!("{path}-{index}")));
-            expected.push(message["id"].as_str().unwrap().to_string());
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-    expected.sort();
-
-    let mut seen = Vec::new();
-    let mut after = base["id"].as_str().unwrap().to_string();
-    loop {
-        let page = server.call(
-            "wait",
-            json!({
-                "paths": ["ch/catch-a", "ch/catch-b"],
-                "after": after,
-                "limit": 2,
-                "timeout_seconds": 0
-            }),
-        );
-        let ids = message_ids(&page);
-        if ids.is_empty() {
-            break;
-        }
-        seen.extend(ids);
-        match page["cursor"].as_str() {
-            Some(cursor) => after = cursor.to_string(),
-            None => break,
-        }
-    }
-    seen.sort();
-    assert_eq!(seen, expected);
-}
-
-#[test]
-fn wait_rejects_duplicate_paths_without_duplicating_messages() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    server.call("post", post_args("ch/duplicate", "agent", "One"));
-    let result = server.call(
-        "wait",
-        json!({
-            "paths": ["ch/duplicate", "ch/duplicate"],
-            "timeout_seconds": 0
-        }),
-    );
-    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn wait_rejects_non_object_arguments_as_protocol_error() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let response = server.request("tools/call", json!({"name": "wait", "arguments": []}));
-    assert_eq!(response["error"]["code"], -32602);
-}
-
-#[test]
-fn wait_has_a_concurrency_cap() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    for index in 0..16 {
-        server.send_request(
-            "tools/call",
-            json!({
-                "name": "wait",
-                "arguments": {
-                    "paths": [format!("dm/never-{index}")],
-                    "timeout_seconds": 30
-                }
-            }),
-        );
-    }
-    let id = server.send_request(
-        "tools/call",
-        json!({
-            "name": "wait",
-            "arguments": {"paths": ["dm/overflow"], "timeout_seconds": 30}
-        }),
-    );
-    let response = server.read_until_id(&id);
-    assert_eq!(response["result"]["isError"], true);
-    let error = payload(&response["result"]);
-    assert_eq!(error_code(&error), "invalid_argument");
-    assert!(error["error"]["message"]
+    let instructions = server.request("initialize", json!({ "protocolVersion": "2025-06-18" }))
+        ["result"]["instructions"]
         .as_str()
         .unwrap()
-        .contains("too many concurrent waits"));
+        .to_string();
+    assert!(instructions.contains("remember"));
+    assert!(!instructions.contains("dm/"));
 }
 
 #[test]
-fn eof_cancels_active_wait_and_exits_cleanly() {
-    let (_dir, store) = temp_store();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pidges"))
-        .arg("--store")
-        .arg(&store)
-        .arg("--no-git")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
-    )
-    .unwrap();
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","method":"notifications/initialized","params":{{}}}}"#
-    )
-    .unwrap();
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"wait","arguments":{{"paths":["dm/never"],"timeout_seconds":30}}}}}}"#
-    )
-    .unwrap();
-    stdin.flush().unwrap();
-    drop(stdin);
-
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "pidges exited with {status}");
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(2) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("pidges did not exit promptly after stdin EOF");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+fn rejects_tool_calls_before_initialization() {
+    let directory = temp_store();
+    let mut server = Server::spawn(directory.path());
+    let response = server.request("tools/call", json!({ "name": "recall", "arguments": {} }));
+    assert_eq!(response["error"]["code"], -32002);
 }
 
 #[test]
-fn wait_limit_and_multiple_paths() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    server.call("post", post_args("ch/wait-a", "agent", "A1"));
-    server.call("post", post_args("ch/wait-a", "agent", "A2"));
-    server.call("post", post_args("ch/wait-b", "agent", "B1"));
+fn rejects_unknown_tools_as_protocol_errors() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let response = server.request("tools/call", json!({ "name": "post", "arguments": {} }));
+    assert_eq!(response["error"]["code"], -32602);
+    assert!(response["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown tool"));
+}
 
+#[test]
+fn remember_creates_and_get_returns_the_full_record() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
     let result = server.call(
-        "wait",
+        "remember",
         json!({
-            "paths": ["ch/wait-a", "ch/wait-b"],
-            "timeout_seconds": 0,
-            "limit": 2
+            "collection": COLLECTION,
+            "key": "git-pathspec-windows",
+            "subject": "Git pathspecs break from worktree subdirectories",
+            "kind": "gotcha",
+            "body": "Run Git with current_dir set to the worktree root.",
+            "tags": ["git", "windows"],
+            "sources": ["path:src/git.rs", "commit:3f2a1b0"],
+            "data": { "os": "windows", "versions": [2, 3] },
+            "updated_by": "test-agent"
         }),
     );
-    assert_eq!(result["timed_out"], false);
-    let messages = result["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
-    assert!(messages[0]["id"].as_str().unwrap() > messages[1]["id"].as_str().unwrap());
-    assert_eq!(result["cursor"], messages[0]["id"]);
-}
+    assert_eq!(result["ref"], "repo-play-pidges/git-pathspec-windows");
+    assert_eq!(result["revision"].as_str().unwrap().len(), 64);
+    assert!(result["updated_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(result["index_stale"], false);
 
-#[test]
-fn size_limits_and_yaml_expansion() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let error = server.call_error(
-        "put",
-        json!({
-            "path": "kb/size",
-            "key": "too-big",
-            "sent_by": "agent",
-            "subject": "Too big",
-            "body": "x".repeat(256 * 1024 + 1)
-        }),
-    );
-    assert_eq!(error_code(&error), "too_large");
-
-    let mut data = json!((0..2000).collect::<Vec<u32>>());
-    for _ in 0..31 {
-        data = json!([data]);
-    }
-    let error = server.call_error(
-        "post",
-        json!({
-            "path": "dm/size",
-            "sent_by": "agent",
-            "subject": "Expanded YAML",
-            "data": data
-        }),
-    );
-    assert_eq!(error_code(&error), "too_large");
-
-    let directory = store.join("kb").join("size");
-    fs::create_dir_all(&directory).unwrap();
-    let content = format!(
-        "---\nkey: on-disk\nsubject: On disk\nupdated_by: agent\nupdated_at: \"2026-11-27T09:00:00.000Z\"\n---\n\n{}",
-        "x".repeat(600 * 1024)
-    );
-    fs::write(directory.join("on-disk.md"), content).unwrap();
-    let error = server.call_error("get", json!({ "ref": "kb/size/on-disk" }));
-    assert_eq!(error_code(&error), "too_large");
-}
-
-#[test]
-fn oversized_and_invalid_utf8_frames() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let huge = "x".repeat(2 * 1024 * 1024 + 64);
-    server.send_raw(&huge);
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32700);
-    let ping = server.request("ping", json!({}));
-    assert_eq!(ping["result"], json!({}));
-
-    server.send_bytes(&[0xff, b'\n']);
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32700);
-    let ping = server.request("ping", json!({}));
-    assert_eq!(ping["result"], json!({}));
-}
-
-#[test]
-fn concurrent_kb_replace_get_delete_races() {
-    let (_dir, store) = temp_store();
-    {
-        let mut setup = Server::start(&store);
-        setup.call(
-            "put",
-            json!({
-                "path": "kb/race-live",
-                "key": "state",
-                "sent_by": "seed",
-                "subject": "Initial"
-            }),
-        );
-    }
-
-    let reference = "kb/race-live/state";
-    let mut handles = Vec::new();
-    for worker in 0..6 {
-        let store = store.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut server = Server::start(&store);
-            for round in 0..5 {
-                match worker % 3 {
-                    0 => {
-                        let current = payload(&server.call_raw("get", json!({ "ref": reference })));
-                        let revision = current
-                            .get("revision")
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                        let mut arguments = json!({
-                            "path": "kb/race-live",
-                            "key": "state",
-                            "sent_by": format!("writer-{worker}"),
-                            "subject": "Live",
-                            "body": format!("{worker}-{round}")
-                        });
-                        if let Some(revision) = revision {
-                            arguments["expected_revision"] = json!(revision);
-                        }
-                        let _ = server.call_raw("put", arguments);
-                    }
-                    1 => {
-                        let _ = server.call_raw("get", json!({ "ref": reference }));
-                    }
-                    2 => {
-                        let _ = server.call_raw("delete", json!({ "ref": reference }));
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }));
-    }
-    for handle in handles {
-        handle.join().expect("race worker panicked");
-    }
-
-    let mut server = Server::start(&store);
-    let result = server.call_raw("get", json!({ "ref": reference }));
-    assert_eq!(result["isError"], false, "{result}");
-}
-
-#[test]
-fn strict_front_matter_and_corruption() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-
-    let created = server.call(
-        "put",
-        json!({
-            "path": "kb/notes",
-            "key": "entry",
-            "sent_by": "agent",
-            "subject": "Entry",
-            "body": "ok"
-        }),
-    );
-    let path = store.join("kb").join("notes").join("entry.md");
-    assert!(path.exists());
-
-    let variants = [
-        "---\nkey: entry\nkey: other\n---\nbody",
-        "---\nkey: &x entry\nsubject: s\nupdated_by: a\nupdated_at: \"2026-11-27T09:00:00Z\"\n---\n",
-        "---\nkey: entry\nsubject: s\nupdated_by: a\nupdated_at: \"2026-11-27T09:00:00Z\"\ndata: .inf\n---\n",
-        "---\nkey: entry\nsubject: s\nupdated_by: a\nupdated_at: not-a-time\n---\n",
-        "---\nkey: entry\nsubject: [unterminated\n---\n",
-        "no front matter",
-    ];
-    for variant in variants {
-        fs::write(&path, variant).unwrap();
-        let error = server.call_error("get", json!({ "ref": created["ref"] }));
-        let code = error_code(&error);
-        assert!(
-            code == "yaml_error" || code == "invalid_data",
-            "unexpected code {code} for {variant:?}: {error}"
-        );
-    }
-
-    fs::remove_file(&path).unwrap();
-    let valid = server.call("post", post_args("ch/strict", "agent", "Valid"));
-    let bad_id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-    let bad_path = store
-        .join("ch")
-        .join("strict")
-        .join(format!("{bad_id}-bad.md"));
-    fs::write(
-        &bad_path,
-        "---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nid: duplicate\n---\n",
-    )
-    .unwrap();
-
-    let read = server.call("read", json!({"path": "ch/strict"}));
-    assert_eq!(
-        message_ids(&read),
-        vec![valid["id"].as_str().unwrap().to_string()]
-    );
-    let error = server.call_error("get", json!({ "ref": format!("ch/strict/{bad_id}") }));
-    assert_eq!(error_code(&error), "yaml_error");
-    let deleted = server.call("delete", json!({ "ref": format!("ch/strict/{bad_id}") }));
-    assert_eq!(deleted["deleted"], true);
-    assert!(!bad_path.exists());
-}
-
-#[test]
-fn rejects_case_insensitive_kb_collisions() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    let directory = store.join("kb").join("notes");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("Foo.md"), "junk").unwrap();
-
-    let error = server.call_error("get", json!({ "ref": "kb/notes/foo" }));
-    assert_eq!(error_code(&error), "storage_error");
-    let error = server.call_error(
-        "put",
-        json!({
-            "path": "kb/notes",
-            "key": "foo",
-            "sent_by": "agent",
-            "subject": "Collision"
-        }),
-    );
-    assert_eq!(error_code(&error), "storage_error");
-
-    let listed = server.call("list", json!({"root": "kb", "name": "notes"}));
-    assert_eq!(listed["entries"], json!([]));
-}
-
-#[test]
-fn protocol_conformance() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::spawn(&store);
-
-    let ping = server.request("ping", json!({}));
-    assert_eq!(ping["result"], json!({}));
-
-    let early = server.request("tools/list", json!({}));
-    assert_eq!(early["error"]["code"], -32002);
-
-    let init = server.initialize("2025-06-18");
-    assert_eq!(init["protocolVersion"], "2025-06-18");
-    server.notify("notifications/initialized", json!({}));
-
-    server.send_raw("{");
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32700);
-    assert_eq!(response["id"], Value::Null);
-
-    server.send_raw("{}");
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32600);
-
-    server.send_raw(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#);
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32600);
-
-    server.send_raw(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#);
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32600);
-
-    server.send_raw("[]");
-    let response = server.read_response();
-    assert_eq!(response["error"]["code"], -32600);
-
-    let unknown_method = server.request("tools/nope", json!({}));
-    assert_eq!(unknown_method["error"]["code"], -32601);
-
-    let unknown_tool = server.request("tools/call", json!({"name": "nope", "arguments": {}}));
-    assert_eq!(unknown_tool["error"]["code"], -32602);
-
-    let non_object_arguments =
-        server.request("tools/call", json!({"name": "post", "arguments": []}));
-    assert_eq!(non_object_arguments["error"]["code"], -32602);
-
-    let bad_arguments = server.call_raw("post", json!({"path": "dm/x"}));
-    assert_eq!(bad_arguments["isError"], true);
-    assert_eq!(error_code(&payload(&bad_arguments)), "invalid_argument");
-
-    let message = server.call("post", post_args("ch/protocol", "agent", "Structured"));
-    let result = server.call_raw("get", json!({ "ref": message["ref"] }));
-    assert_eq!(result["isError"], false);
-    assert_eq!(result["structuredContent"], payload(&result));
-
-    let missing = server.call_raw(
+    let record = server.call(
         "get",
-        json!({ "ref": "ch/protocol/01ARZ3NDEKTSV4RRFFQ69G5FAV" }),
+        json!({ "collection": COLLECTION, "key": "git-pathspec-windows" }),
     );
-    assert_eq!(missing["isError"], false);
-    assert!(missing.get("structuredContent").is_none());
-    assert_eq!(payload(&missing), Value::Null);
-
-    server.send_raw(r#"{"jsonrpc":"2.0","id":"abc","method":"ping"}"#);
-    let response = server.read_response();
-    assert_eq!(response["id"], "abc");
-    assert_eq!(response["result"], json!({}));
-}
-#[test]
-fn older_protocol_omits_structured_content() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::spawn(&store);
-    let init = server.initialize("2024-11-05");
-    assert_eq!(init["protocolVersion"], "2024-11-05");
-    server.notify("notifications/initialized", json!({}));
-
-    let result = server.call_raw("post", post_args("dm/legacy", "agent", "Old protocol"));
-    assert!(result.get("structuredContent").is_none());
-    assert_eq!(payload(&result)["id"].as_str().unwrap().len(), 26);
-
-    let mut unknown = Server::spawn(&store);
-    let init = unknown.initialize("2099-01-01");
-    assert_eq!(init["protocolVersion"], "2025-06-18");
-
-    let mut mid = Server::spawn(&store);
-    let init = mid.initialize("2025-03-26");
-    assert_eq!(init["protocolVersion"], "2025-03-26");
-    mid.notify("notifications/initialized", json!({}));
-    let result = mid.call_raw("post", post_args("dm/mid", "agent", "Mid protocol"));
-    assert!(result.get("structuredContent").is_none());
-}
-#[test]
-fn cli_store_resolution() {
-    let (_dir, store) = temp_store();
-    fs::create_dir_all(&store).unwrap();
-    let binary = env!("CARGO_BIN_EXE_pidges");
-
-    let output = Command::new(binary)
-        .arg("--store")
-        .arg(&store)
-        .arg("--print-store")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let printed = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    assert_eq!(printed, dunce::canonicalize(&store).unwrap());
-
-    let output = Command::new(binary)
-        .arg("--print-store")
-        .env("PIDGES_STORE", &store)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let printed = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    assert_eq!(printed, dunce::canonicalize(&store).unwrap());
-
-    let home = dirs::home_dir().unwrap();
-    let output = Command::new(binary)
-        .args(["--store", "~", "--print-store"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let printed = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    assert_eq!(printed, dunce::canonicalize(&home).unwrap());
-
-    let output = Command::new(binary)
-        .args([
-            "--store",
-            "~/pidges-tilde-test-do-not-create",
-            "--print-store",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let printed = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
     assert_eq!(
-        printed,
-        std::path::absolute(home.join("pidges-tilde-test-do-not-create")).unwrap()
+        record["subject"],
+        "Git pathspecs break from worktree subdirectories"
     );
+    assert_eq!(record["kind"], "gotcha");
+    assert_eq!(record["status"], "active");
+    assert_eq!(record["tags"], json!(["git", "windows"]));
+    assert_eq!(
+        record["sources"],
+        json!(["path:src/git.rs", "commit:3f2a1b0"])
+    );
+    assert_eq!(record["data"]["os"], "windows");
+    assert_eq!(record["data"]["versions"], json!([2, 3]));
+    assert_eq!(record["updated_by"], "test-agent");
+    assert!(record["body"].as_str().unwrap().contains("current_dir"));
+    assert_eq!(record["revision"], result["revision"]);
+
+    let text = fs::read_to_string(memory_path(
+        directory.path(),
+        COLLECTION,
+        "git-pathspec-windows",
+    ))
+    .unwrap();
+    assert!(text.starts_with("---\n"));
+    assert!(text.contains("key: \"git-pathspec-windows\""));
+    assert!(text.contains("status: \"active\""));
+    assert_eq!(git_status(directory.path()), "");
 }
 
 #[test]
-fn rejects_symlinked_destination() {
-    let (dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    server.call("post", post_args("dm/real", "agent", "Real"));
-
-    let outside = dir.path().join("outside");
-    fs::create_dir_all(&outside).unwrap();
-    let link = store.join("dm").join("evil");
-    if make_dir_symlink(&outside, &link).is_err() {
-        return;
-    }
-
-    let error = server.call_error("read", json!({"path": "dm/evil"}));
-    assert_eq!(error_code(&error), "invalid_path");
-    let error = server.call_error("wait", json!({"paths": ["dm/evil"], "timeout_seconds": 0}));
-    assert_eq!(error_code(&error), "invalid_path");
-    let listed = server.call("list", json!({"root": "dm"}));
-    assert!(
-        !listed["entries"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("evil")),
-        "symlinked destinations must not be listed"
-    );
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-#[test]
-fn rejects_case_insensitive_destination_directories() {
-    let (_dir, store) = temp_store();
-    let mut server = Server::start(&store);
-    fs::create_dir_all(store.join("kb").join("Java")).unwrap();
-    let error = server.call_error(
-        "put",
+fn remember_is_a_full_document_replace() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    server.call(
+        "remember",
         json!({
-            "path": "kb/java",
-            "key": "entry",
-            "sent_by": "agent",
-            "subject": "Collision"
+            "collection": COLLECTION,
+            "key": "one",
+            "subject": "First",
+            "kind": "fact",
+            "body": "First body",
+            "tags": ["alpha"],
+            "sources": ["path:a"],
+            "data": { "keep": true },
+            "updated_by": "test-agent"
         }),
     );
-    assert_eq!(error_code(&error), "storage_error");
-    let roots = server.call("list", json!({"root": "kb"}));
-    assert!(!roots["entries"]
+    let result = server.call(
+        "remember",
+        json!({
+            "collection": COLLECTION,
+            "key": "one",
+            "subject": "Second",
+            "kind": "decision",
+            "body": "Second body",
+            "updated_by": "test-agent"
+        }),
+    );
+    let record = server.call("get", json!({ "collection": COLLECTION, "key": "one" }));
+    assert_eq!(record["subject"], "Second");
+    assert_eq!(record["kind"], "decision");
+    assert_eq!(record["body"], "Second body");
+    assert_eq!(record["tags"], json!([]));
+    assert_eq!(record["sources"], json!([]));
+    assert!(record.get("data").is_none());
+    assert_eq!(record["revision"], result["revision"]);
+    assert_eq!(git_commit_count(directory.path()), 2);
+}
+
+#[test]
+fn remember_supports_create_only_and_compare_and_swap() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let mut create = remember_args(COLLECTION, "guarded", "Guarded", "fact");
+    create["expected_revision"] = Value::Null;
+    let created = server.call("remember", create);
+    let revision = created["revision"].as_str().unwrap().to_string();
+
+    let mut create_again = remember_args(COLLECTION, "guarded", "Guarded again", "fact");
+    create_again["expected_revision"] = Value::Null;
+    let error = server.call_error("remember", create_again);
+    assert_eq!(error_code(&error), "stale_revision");
+
+    let mut update = remember_args(COLLECTION, "guarded", "Updated", "fact");
+    update["expected_revision"] = json!("0".repeat(64));
+    let error = server.call_error("remember", update);
+    assert_eq!(error_code(&error), "stale_revision");
+
+    let mut update = remember_args(COLLECTION, "guarded", "Updated", "fact");
+    update["expected_revision"] = json!(revision);
+    let updated = server.call("remember", update);
+    assert_ne!(updated["revision"], revision);
+}
+
+#[test]
+fn remember_rejects_invalid_names_tags_and_arguments() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+
+    let mut invalid_key = remember_args(COLLECTION, "Bad Key", "Subject", "fact");
+    invalid_key["body"] = json!("body");
+    let error = server.call_error("remember", invalid_key);
+    assert_eq!(error_code(&error), "invalid_name");
+
+    let mut too_many_tags = remember_args(COLLECTION, "tags", "Subject", "fact");
+    too_many_tags["tags"] = json!(["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+    let error = server.call_error("remember", too_many_tags);
+    assert_eq!(error_code(&error), "too_large");
+
+    let mut invalid_tag = remember_args(COLLECTION, "tags", "Subject", "fact");
+    invalid_tag["tags"] = json!(["Not-Lowercase"]);
+    let error = server.call_error("remember", invalid_tag);
+    assert_eq!(error_code(&error), "invalid_name");
+
+    let mut invalid_kind = remember_args(COLLECTION, "kind", "Subject", "opinion");
+    invalid_kind["body"] = json!("body");
+    let error = server.call_error("remember", invalid_kind);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut unknown = remember_args(COLLECTION, "unknown", "Subject", "fact");
+    unknown["colour"] = json!("blue");
+    let error = server.call_error("remember", unknown);
+    assert_eq!(error_code(&error), "invalid_argument");
+}
+
+#[test]
+fn supersedes_atomically_replaces_a_memory() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "git-pathspec-windows",
+        "Use --git-dir for Git",
+        "gotcha",
+        "Old advice",
+    );
+    let old = server.call(
+        "get",
+        json!({ "collection": COLLECTION, "key": "git-pathspec-windows" }),
+    );
+    let old_revision = old["revision"].as_str().unwrap().to_string();
+
+    let mut replacement = remember_args(
+        COLLECTION,
+        "git-pathspec-windows-current",
+        "Set current_dir for Git commands",
+        "gotcha",
+    );
+    replacement["body"] = json!("New advice");
+    replacement["supersedes"] = json!("repo-play-pidges/git-pathspec-windows");
+    replacement["supersedes_expected_revision"] = json!(old_revision);
+    let result = server.call("remember", replacement);
+    assert_eq!(
+        result["ref"],
+        "repo-play-pidges/git-pathspec-windows-current"
+    );
+
+    let old = server.call(
+        "get",
+        json!({ "collection": COLLECTION, "key": "git-pathspec-windows" }),
+    );
+    assert_eq!(old["status"], "superseded");
+    assert_eq!(
+        old["superseded_by"],
+        "repo-play-pidges/git-pathspec-windows-current"
+    );
+
+    let replacement = server.call(
+        "get",
+        json!({ "collection": COLLECTION, "key": "git-pathspec-windows-current" }),
+    );
+    assert_eq!(replacement["status"], "active");
+    assert_eq!(
+        replacement["supersedes"],
+        "repo-play-pidges/git-pathspec-windows"
+    );
+
+    let recent = server.call("recall", json!({ "collection": COLLECTION, "limit": 10 }));
+    let refs = recent["memories"]
         .as_array()
         .unwrap()
-        .contains(&json!("java")));
+        .iter()
+        .map(|memory| memory["ref"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(refs, ["repo-play-pidges/git-pathspec-windows-current"]);
+
+    let superseded = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "status": "superseded" }),
+    );
+    assert_eq!(
+        superseded["memories"][0]["ref"],
+        "repo-play-pidges/git-pathspec-windows"
+    );
+
+    assert_eq!(git_commit_count(directory.path()), 2);
+    let log = git_output(directory.path(), &["log", "--format=%s", "-1"]);
+    assert!(log.contains("pidges: supersede repo-play-pidges/git-pathspec-windows-current"));
+    assert_eq!(git_status(directory.path()), "");
 }
 
 #[test]
-fn rejects_reparse_points_in_kb() {
-    let (dir, store) = temp_store();
-    let mut server = Server::start(&store);
+fn updating_a_replacement_preserves_its_supersedes_link() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, COLLECTION, "old", "Old", "fact", "Old body");
+    let mut replacement = remember_args(COLLECTION, "new", "New", "fact");
+    replacement["supersedes"] = json!("repo-play-pidges/old");
+    server.call("remember", replacement);
 
-    let notes = store.join("kb").join("notes");
-    fs::create_dir_all(&notes).unwrap();
-    let outside = dir.path().join("outside-kb");
-    fs::create_dir_all(&outside).unwrap();
-    let entry_link = notes.join("entry.md");
-    if make_dir_symlink(&outside, &entry_link).is_err() {
-        return;
-    }
-    let error = server.call_error("get", json!({ "ref": "kb/notes/entry" }));
-    assert_eq!(error_code(&error), "invalid_path");
-    remove_link(&entry_link);
+    let mut update = remember_args(COLLECTION, "new", "New subject", "fact");
+    update["body"] = json!("Updated body");
+    server.call("remember", update);
+    let record = server.call("get", json!({ "collection": COLLECTION, "key": "new" }));
+    assert_eq!(record["supersedes"], "repo-play-pidges/old");
+    assert_eq!(record["body"], "Updated body");
+}
 
-    let lock = store.join(".kb.lock");
-    fs::remove_file(&lock).unwrap();
-    let lock_target = dir.path().join("lock-target");
-    fs::create_dir_all(&lock_target).unwrap();
-    if make_dir_symlink(&lock_target, &lock).is_err() {
-        return;
+#[test]
+fn supersedes_validates_targets_guards_and_lifecycle() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, COLLECTION, "old", "Old", "fact", "Old body");
+
+    let mut missing = remember_args(COLLECTION, "new", "New", "fact");
+    missing["body"] = json!("body");
+    missing["supersedes"] = json!("repo-play-pidges/missing");
+    let error = server.call_error("remember", missing);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut self_target = remember_args(COLLECTION, "old", "Self", "fact");
+    self_target["body"] = json!("body");
+    self_target["supersedes"] = json!("repo-play-pidges/old");
+    let error = server.call_error("remember", self_target);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut wrong_guard = remember_args(COLLECTION, "new", "New", "fact");
+    wrong_guard["body"] = json!("body");
+    wrong_guard["supersedes"] = json!("repo-play-pidges/old");
+    wrong_guard["supersedes_expected_revision"] = json!("0".repeat(64));
+    let error = server.call_error("remember", wrong_guard);
+    assert_eq!(error_code(&error), "stale_revision");
+
+    let mut null_guard = remember_args(COLLECTION, "new", "New", "fact");
+    null_guard["body"] = json!("body");
+    null_guard["supersedes"] = json!("repo-play-pidges/old");
+    null_guard["supersedes_expected_revision"] = Value::Null;
+    let error = server.call_error("remember", null_guard);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut orphan_guard = remember_args(COLLECTION, "new", "New", "fact");
+    orphan_guard["body"] = json!("body");
+    orphan_guard["supersedes_expected_revision"] = json!("0".repeat(64));
+    let error = server.call_error("remember", orphan_guard);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut replacement = remember_args(COLLECTION, "new", "New", "fact");
+    replacement["body"] = json!("New body");
+    replacement["supersedes"] = json!("repo-play-pidges/old");
+    server.call("remember", replacement);
+
+    let mut update_old = remember_args(COLLECTION, "old", "Edit old", "fact");
+    update_old["body"] = json!("body");
+    let error = server.call_error("remember", update_old);
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let mut supersede_old = remember_args(COLLECTION, "third", "Third", "fact");
+    supersede_old["body"] = json!("body");
+    supersede_old["supersedes"] = json!("repo-play-pidges/old");
+    let error = server.call_error("remember", supersede_old);
+    assert_eq!(error_code(&error), "invalid_argument");
+}
+
+#[test]
+fn similar_entries_are_advisory_and_never_merge() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "git-pathspec",
+        "Git pathspec resolves from the wrong directory",
+        "gotcha",
+        "Set current_dir.",
+    );
+    remember(
+        &mut server,
+        COLLECTION,
+        "git-worktree",
+        "Git pathspec in a worktree needs the worktree root",
+        "gotcha",
+        "Run from the root.",
+    );
+    let mut third = remember_args(
+        COLLECTION,
+        "git-pathspec-windows",
+        "Git pathspec on Windows worktrees",
+        "gotcha",
+    );
+    third["body"] = json!("Another note.");
+    let result = server.call("remember", third);
+    let similar = result["similar_entries"].as_array().unwrap();
+    assert!(!similar.is_empty());
+    assert!(similar.len() <= 3);
+    assert!(similar
+        .iter()
+        .all(|entry| entry["ref"] != "repo-play-pidges/git-pathspec-windows"));
+    assert!(similar.iter().all(|entry| entry["score"].is_number()));
+    assert!(similar[0]["score"].as_f64().unwrap() > 0.0);
+
+    let listed = server.call("list", json!({ "collection": COLLECTION, "limit": 10 }));
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn recall_ranks_the_relevant_memory_first() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "git-pathspec",
+        "Git pathspecs break in worktree subdirectories on Windows",
+        "gotcha",
+        "Setting git dir and work tree without current_dir makes pathspecs resolve from the caller directory.",
+    );
+    remember(
+        &mut server,
+        COLLECTION,
+        "windows-path-limit",
+        "Windows long path limit",
+        "fact",
+        "Enable long paths before cloning deep repositories.",
+    );
+    remember(
+        &mut server,
+        COLLECTION,
+        "cargo-colour",
+        "Cargo colour output",
+        "fact",
+        "Set CARGO_TERM_COLOR for readable logs.",
+    );
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "git pathspec windows" }),
+    );
+    assert_eq!(
+        result["memories"][0]["ref"],
+        "repo-play-pidges/git-pathspec"
+    );
+    assert!(result["memories"][0]["snippet"]
+        .as_str()
+        .unwrap()
+        .contains("pathspec"));
+    assert_eq!(result["corrupt_count"], 0);
+    assert_eq!(result["index_stale"], false);
+}
+
+#[test]
+fn recall_matches_porter_stems_and_escapes_operators() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "deploy",
+        "Container deployment steps",
+        "fact",
+        "Deploying containers requires a rebuilt image.",
+    );
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "deploy" }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/deploy");
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "\" OR * NEAR(" }),
+    );
+    assert_eq!(result["memories"], json!([]));
+}
+
+#[test]
+fn recall_snippets_are_utf8_safe() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let body = format!("{} needle {}", "é".repeat(200), "é".repeat(200));
+    remember(
+        &mut server,
+        COLLECTION,
+        "unicode",
+        "Unicode body",
+        "fact",
+        &body,
+    );
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "needle" }),
+    );
+    let snippet = result["memories"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("needle"));
+    assert!(snippet.starts_with('…'));
+}
+
+#[test]
+fn recall_prefers_all_terms_and_reports_the_total() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "both",
+        "Alpha beta",
+        "fact",
+        "Both terms.",
+    );
+    remember(
+        &mut server,
+        COLLECTION,
+        "alpha",
+        "Alpha gamma",
+        "fact",
+        "Only alpha.",
+    );
+    remember(
+        &mut server,
+        COLLECTION,
+        "delta",
+        "Delta only",
+        "fact",
+        "Only delta.",
+    );
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "alpha beta", "limit": 1 }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/both");
+    assert_eq!(result["total_matches"], 1);
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "alpha", "limit": 1 }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["total_matches"], 2);
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "alpha delta", "limit": 10 }),
+    );
+    let refs = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| memory["ref"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(refs.contains(&"repo-play-pidges/alpha"));
+    assert!(refs.contains(&"repo-play-pidges/delta"));
+}
+
+#[test]
+fn recall_applies_kind_tag_collection_and_status_filters() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let mut fact = remember_args("global", "style", "Error message style", "fact");
+    fact["body"] = json!("Use lower-case error messages.");
+    fact["tags"] = json!(["style", "errors"]);
+    server.call("remember", fact);
+
+    let mut decision = remember_args(COLLECTION, "git-dir", "Avoid --git-dir", "decision");
+    decision["body"] = json!("Set the current directory instead.");
+    decision["tags"] = json!(["style", "git"]);
+    server.call("remember", decision);
+
+    let mut gotcha = remember_args(COLLECTION, "git-lock", "Git index lock", "gotcha");
+    gotcha["body"] = json!("Remove a stale index.lock after a crash.");
+    gotcha["tags"] = json!(["topic/git/lock"]);
+    server.call("remember", gotcha);
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "kinds": ["decision"] }),
+    );
+    let refs = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| memory["ref"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(refs, ["repo-play-pidges/git-dir"]);
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["style", "git"] }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/git-dir");
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["style"] }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 2);
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["topic/git"] }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/git-lock");
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["topic"] }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/git-lock");
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["git"] }),
+    );
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/git-dir");
+}
+
+#[test]
+fn tag_filters_track_updates_and_index_rebuilds() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let mut memory = remember_args(COLLECTION, "taxonomy", "Taxonomy", "fact");
+    memory["tags"] = json!(["topic/old", "misc"]);
+    server.call("remember", memory);
+
+    let mut update = remember_args(COLLECTION, "taxonomy", "Taxonomy", "fact");
+    update["body"] = json!("No tags now.");
+    server.call("remember", update);
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["topic"] }),
+    );
+    assert_eq!(result["memories"], json!([]));
+
+    let mut update = remember_args(COLLECTION, "taxonomy", "Taxonomy", "fact");
+    update["tags"] = json!(["topic/new/deep"]);
+    server.call("remember", update);
+    drop(server);
+    fs::remove_file(directory.path().join(".index.sqlite")).unwrap();
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-wal"));
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-shm"));
+
+    let mut server = Server::start(directory.path());
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "tags": ["topic/new"] }),
+    );
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/taxonomy");
+}
+
+#[test]
+fn recall_includes_global_by_default_and_can_exclude_it() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let mut global = remember_args("global", "preference", "Prefer Rust", "fact");
+    global["body"] = json!("Use Rust for new local tools.");
+    server.call("remember", global);
+    remember(
+        &mut server,
+        COLLECTION,
+        "local",
+        "This repository uses Rust",
+        "fact",
+        "Cargo workspace.",
+    );
+
+    let included = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "rust" }),
+    );
+    assert_eq!(included["memories"].as_array().unwrap().len(), 2);
+
+    let excluded = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "rust", "include_global": false }),
+    );
+    assert_eq!(excluded["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(excluded["memories"][0]["ref"], "repo-play-pidges/local");
+}
+
+#[test]
+fn recall_without_a_query_browses_newest_first() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, COLLECTION, "older", "Older", "fact", "First");
+    sleep(Duration::from_millis(5));
+    remember(&mut server, COLLECTION, "newer", "Newer", "fact", "Second");
+    let result = server.call("recall", json!({ "collection": COLLECTION }));
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/newer");
+    assert_eq!(result["memories"][1]["ref"], "repo-play-pidges/older");
+}
+
+#[test]
+fn recall_respects_the_character_budget() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let body = "word ".repeat(200);
+    for index in 0..10 {
+        remember(
+            &mut server,
+            COLLECTION,
+            &format!("budget-{index}"),
+            &format!("Budget {index}"),
+            "fact",
+            &body,
+        );
     }
-    let error = server.call_error(
-        "put",
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "max_chars": 600, "limit": 10 }),
+    );
+    let used: usize = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| memory["snippet"].as_str().unwrap().len())
+        .sum();
+    assert!(used <= 600, "used {used} characters");
+    assert!(result["memories"].as_array().unwrap().len() < 10);
+}
+
+#[test]
+fn recall_flags_stale_facts_and_gotchas_but_not_decisions() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let fact = remember(&mut server, COLLECTION, "fact", "Fact", "fact", "Fact body");
+    let gotcha = remember(
+        &mut server,
+        COLLECTION,
+        "gotcha",
+        "Gotcha",
+        "gotcha",
+        "Gotcha body",
+    );
+    let decision = remember(
+        &mut server,
+        COLLECTION,
+        "decision",
+        "Decision",
+        "decision",
+        "Decision body",
+    );
+    for (key, created) in [
+        ("fact", &fact),
+        ("gotcha", &gotcha),
+        ("decision", &decision),
+    ] {
+        age_memory(
+            directory.path(),
+            COLLECTION,
+            key,
+            created["updated_at"].as_str().unwrap(),
+            100,
+        );
+    }
+    let result = server.call("recall", json!({ "collection": COLLECTION, "limit": 10 }));
+    let stale = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| {
+            (
+                memory["key"].as_str().unwrap().to_string(),
+                memory["stale"].as_bool().unwrap(),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    assert!(stale["fact"]);
+    assert!(stale["gotcha"]);
+    assert!(!stale["decision"]);
+}
+
+#[test]
+fn corrupt_markdown_is_counted_reported_and_does_not_block_writes() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, COLLECTION, "good", "Good", "fact", "Good body");
+    fs::write(
+        directory
+            .path()
+            .join("vault")
+            .join(COLLECTION)
+            .join("broken.md"),
+        "not front matter",
+    )
+    .unwrap();
+
+    let result = server.call("recall", json!({ "collection": COLLECTION }));
+    assert_eq!(result["corrupt_count"], 1);
+    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
+
+    let listed = server.call("list", json!({ "collection": COLLECTION, "limit": 10 }));
+    let errors = listed["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["key"], "broken");
+    assert_eq!(errors[0]["code"], "yaml_error");
+
+    remember(
+        &mut server,
+        COLLECTION,
+        "still-writable",
+        "Works",
+        "fact",
+        "Yes",
+    );
+    let record = server.call(
+        "get",
+        json!({ "collection": COLLECTION, "key": "still-writable" }),
+    );
+    assert_eq!(record["subject"], "Works");
+}
+
+#[test]
+fn external_markdown_edits_are_picked_up_by_recall() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "external",
+        "Original",
+        "fact",
+        "Original body",
+    );
+    let path = memory_path(directory.path(), COLLECTION, "external");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replace("Original body", "Edited body with quokka"),
+    )
+    .unwrap();
+
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "quokka" }),
+    );
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/external");
+    assert!(result["memories"][0]["snippet"]
+        .as_str()
+        .unwrap()
+        .contains("quokka"));
+
+    remember(
+        &mut server,
+        COLLECTION,
+        "trigger",
+        "Trigger",
+        "fact",
+        "Recovery",
+    );
+    let log = git_output(directory.path(), &["log", "--format=%s", "--max-count=3"]);
+    assert!(log.contains("recover uncommitted memory changes"));
+    assert_eq!(git_status(directory.path()), "");
+}
+
+#[test]
+fn recall_repairs_a_deleted_index() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "survivor",
+        "Survivor",
+        "fact",
+        "Durable body",
+    );
+    drop(server);
+    fs::remove_file(directory.path().join(".index.sqlite")).unwrap();
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-wal"));
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-shm"));
+
+    let mut server = Server::start(directory.path());
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "durable" }),
+    );
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/survivor");
+    assert_eq!(result["corrupt_count"], 0);
+}
+
+#[test]
+fn get_returns_null_for_missing_memories() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let missing = server.call("get", json!({ "collection": COLLECTION, "key": "missing" }));
+    assert_eq!(missing, Value::Null);
+    let error = server.call_error("get", json!({ "collection": "Bad", "key": "x" }));
+    assert_eq!(error_code(&error), "invalid_name");
+}
+
+#[test]
+fn forget_deprecates_idempotently_and_persists_the_reason() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "obsolete",
+        "Obsolete",
+        "fact",
+        "Old body",
+    );
+    let result = server.call(
+        "forget",
         json!({
-            "path": "kb/lock",
-            "key": "key",
-            "sent_by": "agent",
-            "subject": "Locked"
+            "collection": COLLECTION,
+            "key": "obsolete",
+            "reason": "Replaced by a newer procedure",
+            "updated_by": "test-agent"
         }),
     );
-    assert_eq!(error_code(&error), "invalid_path");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["status"], "deprecated");
+    assert!(result["revision"].is_string());
+
+    let record = server.call(
+        "get",
+        json!({ "collection": COLLECTION, "key": "obsolete" }),
+    );
+    assert_eq!(record["status"], "deprecated");
+    assert_eq!(record["deprecated_reason"], "Replaced by a newer procedure");
+
+    let active = server.call("recall", json!({ "collection": COLLECTION }));
+    assert_eq!(active["memories"], json!([]));
+    let deprecated = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "status": "deprecated" }),
+    );
+    assert_eq!(
+        deprecated["memories"][0]["ref"],
+        "repo-play-pidges/obsolete"
+    );
+
+    let again = server.call(
+        "forget",
+        json!({
+            "collection": COLLECTION,
+            "key": "obsolete",
+            "reason": "Different reason",
+            "updated_by": "test-agent"
+        }),
+    );
+    assert_eq!(again["changed"], false);
+    assert_eq!(again["status"], "deprecated");
+    assert_eq!(again["revision"], result["revision"]);
+    assert_eq!(git_commit_count(directory.path()), 2);
+    assert_eq!(git_status(directory.path()), "");
 }
 
-fn remove_link(path: &Path) {
-    if fs::remove_file(path).is_err() {
-        let _ = fs::remove_dir(path);
-    }
+#[test]
+fn forget_rejects_superseded_records_and_null_revisions() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, COLLECTION, "old", "Old", "fact", "Old body");
+    let mut replacement = remember_args(COLLECTION, "new", "New", "fact");
+    replacement["body"] = json!("New body");
+    replacement["supersedes"] = json!("repo-play-pidges/old");
+    server.call("remember", replacement);
+
+    let error = server.call_error(
+        "forget",
+        json!({ "collection": COLLECTION, "key": "old", "updated_by": "test-agent" }),
+    );
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let error = server.call_error(
+        "forget",
+        json!({
+            "collection": COLLECTION,
+            "key": "new",
+            "updated_by": "test-agent",
+            "expected_revision": Value::Null
+        }),
+    );
+    assert_eq!(error_code(&error), "invalid_argument");
+
+    let error = server.call_error(
+        "forget",
+        json!({
+            "collection": COLLECTION,
+            "key": "new",
+            "mode": "delete",
+            "reason": "unused",
+            "updated_by": "test-agent"
+        }),
+    );
+    assert_eq!(error_code(&error), "invalid_argument");
 }
 
-#[cfg(unix)]
-fn make_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
+#[test]
+fn forget_deletes_idempotently_and_guards_revisions() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let created = remember(
+        &mut server,
+        COLLECTION,
+        "delete-me",
+        "Delete me",
+        "fact",
+        "Body",
+    );
+    let revision = created["revision"].as_str().unwrap().to_string();
+
+    let error = server.call_error(
+        "forget",
+        json!({
+            "collection": COLLECTION,
+            "key": "delete-me",
+            "mode": "delete",
+            "updated_by": "test-agent",
+            "expected_revision": "0".repeat(64)
+        }),
+    );
+    assert_eq!(error_code(&error), "stale_revision");
+    assert!(memory_path(directory.path(), COLLECTION, "delete-me").exists());
+
+    let result = server.call(
+        "forget",
+        json!({
+            "collection": COLLECTION,
+            "key": "delete-me",
+            "mode": "delete",
+            "updated_by": "test-agent",
+            "expected_revision": revision
+        }),
+    );
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["status"], "deleted");
+    assert_eq!(result["revision"], Value::Null);
+    assert!(!memory_path(directory.path(), COLLECTION, "delete-me").exists());
+    assert_eq!(
+        server.call(
+            "get",
+            json!({ "collection": COLLECTION, "key": "delete-me" })
+        ),
+        Value::Null
+    );
+
+    let again = server.call(
+        "forget",
+        json!({ "collection": COLLECTION, "key": "delete-me", "mode": "delete", "updated_by": "test-agent" }),
+    );
+    assert_eq!(again["changed"], false);
+    assert_eq!(again["status"], "not_found");
+    assert_eq!(git_status(directory.path()), "");
+    let log = git_output(directory.path(), &["log", "--format=%s", "-1"]);
+    assert!(log.contains("pidges: delete repo-play-pidges/delete-me"));
 }
 
-#[cfg(windows)]
-fn make_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-        return Ok(());
-    }
-    let status = Command::new("cmd")
-        .arg("/C")
-        .arg("mklink")
-        .arg("/J")
-        .arg(link)
-        .arg(target)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other("mklink /J failed"))
-    }
+#[test]
+fn list_pages_collections_and_entries_lexically() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(&mut server, "repo-a", "b-key", "B", "fact", "Body");
+    remember(&mut server, "repo-a", "a-key", "A", "fact", "Body");
+    remember(&mut server, "repo-a", "c-key", "C", "fact", "Body");
+    remember(&mut server, "repo-b", "only", "Only", "fact", "Body");
+    fs::create_dir(directory.path().join("vault").join("repo-empty")).unwrap();
+
+    let collections = server.call("list", json!({}));
+    assert_eq!(
+        collections["collections"],
+        json!(["repo-a", "repo-b", "repo-empty"])
+    );
+    assert_eq!(collections["next_cursor"], Value::Null);
+
+    let first = server.call("list", json!({ "collection": "repo-a", "limit": 2 }));
+    let keys = first["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["a-key", "b-key"]);
+    assert_eq!(first["next_cursor"], "b-key");
+
+    let second = server.call(
+        "list",
+        json!({ "collection": "repo-a", "limit": 2, "cursor": "b-key" }),
+    );
+    let keys = second["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["c-key"]);
+    assert_eq!(second["next_cursor"], Value::Null);
+}
+
+#[test]
+fn two_servers_share_one_store() {
+    let directory = temp_store();
+    let mut first = Server::start(directory.path());
+    let mut second = Server::start(directory.path());
+    remember(
+        &mut first,
+        COLLECTION,
+        "from-first",
+        "From first",
+        "fact",
+        "One",
+    );
+    remember(
+        &mut second,
+        COLLECTION,
+        "from-second",
+        "From second",
+        "fact",
+        "Two",
+    );
+    let result = first.call("recall", json!({ "collection": COLLECTION, "limit": 10 }));
+    let mut refs = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| memory["ref"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    refs.sort();
+    assert_eq!(
+        refs,
+        [
+            "repo-play-pidges/from-first",
+            "repo-play-pidges/from-second"
+        ]
+    );
+    assert_eq!(git_commit_count(directory.path()), 2);
+}
+
+#[test]
+fn structured_content_follows_the_protocol_version() {
+    let directory = temp_store();
+    let mut modern = Server::start(directory.path());
+    let result = modern.call_raw(
+        "remember",
+        remember_args(COLLECTION, "structured", "Structured", "fact"),
+    );
+    assert_eq!(
+        result["structuredContent"]["ref"],
+        "repo-play-pidges/structured"
+    );
+    drop(modern);
+
+    let mut legacy = Server::start_with_version(directory.path(), "2025-03-26");
+    let result = legacy.call_raw("recall", json!({ "collection": COLLECTION }));
+    assert!(result.get("structuredContent").is_none());
+    assert_eq!(result["isError"], false);
+}
+
+#[test]
+fn store_rejects_a_v1_layout() {
+    let directory = temp_store();
+    fs::create_dir_all(directory.path().join("kb").join("global")).unwrap();
+    fs::write(
+        directory.path().join("kb").join("global").join("old.md"),
+        "old",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pidges"))
+        .arg("--store")
+        .arg(directory.path())
+        .arg("--print-store")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let error = match pidges::store::Store::open(directory.path()) {
+        Ok(_) => panic!("store opened with a v1 layout"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, pidges::error::ErrorCode::StorageError);
+    assert!(error.message.contains("v1"));
 }

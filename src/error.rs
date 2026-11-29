@@ -3,20 +3,19 @@ use std::fmt;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-/// Machine-readable error codes returned by tool calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     InvalidArgument,
-    InvalidPath,
     InvalidName,
-    InvalidTtl,
+    InvalidPath,
     InvalidData,
     TooLarge,
     StaleRevision,
     StorageError,
     GitError,
     YamlError,
+    IndexError,
     InternalError,
 }
 
@@ -39,16 +38,12 @@ impl PidgesError {
         Self::new(ErrorCode::InvalidArgument, message)
     }
 
-    pub fn invalid_path(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::InvalidPath, message)
-    }
-
     pub fn invalid_name(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidName, message)
     }
 
-    pub fn invalid_ttl(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::InvalidTtl, message)
+    pub fn invalid_path(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidPath, message)
     }
 
     pub fn invalid_data(message: impl Into<String>) -> Self {
@@ -73,6 +68,10 @@ impl PidgesError {
 
     pub fn yaml(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::YamlError, message)
+    }
+
+    pub fn index(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::IndexError, message)
     }
 
     pub fn internal(message: impl Into<String>) -> Self {

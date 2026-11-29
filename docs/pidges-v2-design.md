@@ -175,7 +175,7 @@ key: "git-pathspec-windows"
 subject: "Git pathspecs break from worktree subdirectories on Windows"
 kind: "gotcha"
 status: "active"
-tags: ["git", "windows", "pathspec"]
+tags: ["topic/git", "topic/windows/pathspec"]
 sources:
   - "commit:3f2a1b0"
   - "path:src/git.rs"
@@ -196,7 +196,8 @@ worktree root makes Git resolve pathspecs relative to the caller's subdirectory.
 - `subject`: short human label, at most 256 characters.
 - `kind`: `fact`, `decision` or `gotcha`.
 - `status`: `active`, `superseded` or `deprecated`. New memories are active.
-- `tags`: up to 8 short lowercase tags, at most 32 characters each.
+- `tags`: up to 8 hierarchical lowercase tags, at most 3 levels and 64 characters each, such as
+  `topic/git` or `topic/git/pathspec`. A requested tag matches itself and its descendants.
 - `sources`: up to 20 strings such as paths, URLs or commits.
 - `supersedes`: optional ref to an older memory replaced by this one.
 - `superseded_by`: server-generated on the replaced memory.
@@ -313,7 +314,7 @@ recall({
   collection?: string,
   include_global?: boolean,   // default true when collection is not "global"
   kinds?: Array<"fact" | "decision" | "gotcha">,
-  tags?: string[],            // all listed tags must match
+  tags?: string[],            // all listed tags must match; a tag matches its descendants
   status?: "active" | "superseded" | "deprecated",  // default "active"
   max_chars?: number,         // default 4000, max 32000
   limit?: number              // default 10, max 50
@@ -338,7 +339,8 @@ recall({
 }
 ```
 
-- With a query, use BM25 ranking over exact and Porter-stemmed tokens.
+- With a query, use BM25 ranking over exact and Porter-stemmed tokens. Try an all-terms match first
+  and fall back to any-term ranking only when no memory matches every term.
 - Without a query, return scoped active memories ordered by `updated_at` descending. This is the
   "what is current or recent here?" onboarding call.
 - Hard-filter collection, kind, tags and status before ranking.
@@ -417,11 +419,16 @@ entry summaries. Unreadable files are reported in `errors`, not hidden and not f
   timeout.
 - Indexed columns: subject, tags and body, with subject weighted above tags and tags above body.
   Store exact-token and Porter-stemmed forms so identifiers and prose both match.
+- Tags are normalised into an indexed `memory_tags(memory_rowid, tag)` table. A tag filter matches
+  the exact tag and, by prefix range, its descendants.
 - Queries are tokenised and escaped; raw FTS5 operators from callers are not passed through.
 - Ranking is BM25 with hard filters. Recency is a tie-breaker; no opaque multi-knob scores.
 - `recall` on a clean index must not spawn Git. It compares the index's file-state table
-  `(rel_path, byte_len, mtime_nanos)` with a lightweight stat scan of `vault/`. A difference triggers
-  an incremental sync or rebuild under the lock.
+  `(rel_path, byte_len, mtime_nanos)` with a lightweight stat scan of `vault/`. The scan is cached for
+  up to one second and invalidated by local mutations; a difference triggers an incremental sync or
+  rebuild under the lock.
+- Multi-word queries use an all-terms pass first and fall back to any-term ranking only when no memory
+  matches every term.
 - Rebuild reads Markdown directly and never invokes Git, so recall works while a write-blocking Git
   marker exists.
 - A corrupt Markdown file does not abort the index. It is recorded in an index-errors table,
@@ -484,7 +491,8 @@ entry summaries. Unreadable files are reported in `errors`, not hidden and not f
 - Collection, key and `updated_by`: name grammar, 64 ASCII characters.
 - Subject: 256 characters.
 - Body: 256 KiB.
-- Tags: maximum 8, each 32 characters, lowercase tag grammar.
+- Tags: maximum 8, each at most 64 characters, up to 3 `/`-separated levels with a 32-character
+  component limit. A requested tag matches itself and its descendants.
 - Sources: maximum 20, each 512 characters.
 - `data`: 64 KiB serialised, depth 32, not indexed.
 - File: 512 KiB; front matter: 128 KiB.
@@ -532,11 +540,17 @@ The vault must prove its value before shipping. This is a kill switch, not a mar
 Compare with `rg` under the same `max_chars = 4000` budget:
 
 - **Naive rg:** `rg` over the vault, files ranked by match count and path.
-  - At least +20 percentage points Precision@5.
+  - At least +20 percentage points R-Precision (P@R, cut off at `R = min(5, |expected|)`).
   - 0% superseded or deprecated leakage in default recall.
 - **Disciplined folder:** `rg --glob '!archive/**'` with superseded and deprecated notes moved to
   `archive/`.
-  - At least +10 percentage points Precision@5 and Recall@5.
+  - At least +10 percentage points R-Precision and Recall@5.
+- Report standard P@5, nDCG@5 and MRR alongside R-Precision and Recall@5 as diagnostics.
+
+Standard P@5 is not the gate because several queries legitimately have fewer than five relevant
+memories, especially exact identifier lookups with one answer. Dividing by five would cap the best
+possible score below the required delta. R-Precision cuts each ranking at the number of relevant
+memories, so it tests ranking quality without padding expected sets.
 - **One-shot sufficiency:** at least 85% of queries answered within 2,000 characters without a
   follow-up `get`.
 - **Overlap advice:** at least 80% Recall@3 on 40 duplicate/replacement pairs and at most 15%
@@ -547,6 +561,22 @@ Compare with `rg` under the same `max_chars = 4000` budget:
   about 20 genuinely useful memories or recall is not called, stop and keep a plain Git folder.
 
 If any mandatory criterion fails, v2 does not ship.
+
+### Measured outcome
+
+Reference run on Windows, 29 November 2026:
+
+- R-Precision +41.0 pp over naive `rg` and +27.1 pp over the design's disciplined folder.
+- Recall@5 +14.6 pp over the disciplined folder; leakage 0; one-shot 100%; overlap advice 100%
+  Recall@3 with 0% false positives.
+- Warm open p95 17 ms and recall p95 3 ms.
+- Against a stronger collection-scoped `rg` baseline, Recall@5 improves by only +7.1 pp, below the
+  +10 pp target.
+- Full rebuild ranged from 262 ms to 447 ms across runs; the 300 ms target is not reliably met on
+  this Windows host with real-time file scanning.
+
+The automated gate therefore does not pass cleanly, so v2 is not declared shipped. The 14-day
+dogfood period is still outstanding.
 
 ### Functional tests
 

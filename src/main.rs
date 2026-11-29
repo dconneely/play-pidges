@@ -11,25 +11,15 @@ use pidges::store::Store;
 #[command(
     name = "pidges",
     version,
-    about = "Local file-backed MCP message and knowledge server for agents",
-    long_about = "Serve the Model Context Protocol over stdio, backed by Markdown files in a local directory. \
-                  Launch this command from an MCP client configuration."
+    about = "Local shared memory vault MCP server for agents",
+    long_about = "Serve the Model Context Protocol over stdio, backed by a Git-versioned Markdown \
+                  memory vault in a local directory. Launch this command from an MCP client \
+                  configuration."
 )]
 struct Cli {
-    /// Directory for the message and knowledge store
+    /// Directory for the memory vault store
     #[arg(long, env = "PIDGES_STORE", value_name = "DIR")]
     store: Option<PathBuf>,
-
-    /// Disable local Git history for the knowledge base
-    #[arg(
-        long,
-        env = "PIDGES_NO_GIT",
-        value_name = "BOOL",
-        num_args = 0..=1,
-        default_missing_value = "true",
-        value_parser = parse_boolish
-    )]
-    no_git: bool,
 
     /// Print the resolved storage directory and exit
     #[arg(long)]
@@ -57,7 +47,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    match run(&store_path, !cli.no_git) {
+    match run(&store_path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("pidges: {error}");
@@ -66,13 +56,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &std::path::Path, git_enabled: bool) -> Result<(), PidgesError> {
-    let store = Store::open(path, git_enabled)?;
+fn run(path: &std::path::Path) -> Result<(), PidgesError> {
+    let store = Store::open(path)?;
     eprintln!(
-        "pidges {}: serving MCP over stdio, store: {} (kb Git history: {})",
+        "pidges {}: serving MCP over stdio, store: {}",
         env!("CARGO_PKG_VERSION"),
-        store.root().display(),
-        if git_enabled { "enabled" } else { "disabled" }
+        store.root().display()
     );
     mcp::serve(store)
 }
@@ -85,16 +74,6 @@ fn default_store() -> Result<PathBuf, PidgesError> {
                 "cannot determine the local data directory; use --store or PIDGES_STORE",
             )
         })
-}
-
-fn parse_boolish(value: &str) -> Result<bool, String> {
-    match value.to_ascii_lowercase().as_str() {
-        "" | "0" | "false" | "no" | "off" => Ok(false),
-        "1" | "true" | "yes" | "on" => Ok(true),
-        _ => Err(format!(
-            "expected one of 1, true, yes, on, 0, false, no, off; got {value:?}"
-        )),
-    }
 }
 
 fn expand_tilde(path: PathBuf) -> PathBuf {

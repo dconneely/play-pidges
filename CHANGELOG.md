@@ -5,6 +5,66 @@ All notable changes to `pidges` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.0.0-rc.1 - 2026-11-29
+
+A clean redesign from a messaging and knowledge-base server into a shared memory vault. There is no
+migration path and no existing-user compatibility layer: v2 requires a fresh store.
+
+### Added
+
+- Five-tool memory vault: `remember`, `recall`, `get`, `forget` and `list`.
+- Three memory kinds (`fact`, `decision`, `gotcha`) and three statuses (`active`, `superseded`,
+  `deprecated`).
+- Hierarchical lowercase tags such as `topic/git` and `topic/git/pathspec`, with a requested tag
+  matching itself and its descendants. Tag filters use an indexed SQLite `memory_tags` table rather
+  than scanning a delimited text column.
+- Flat `global`, `repo-<name>` and `topic-<name>` collections, with `global` included by default when
+  querying another collection.
+- Ranked recall over SQLite FTS5 exact and Porter-stemmed tokens, with hard collection, kind, tag and
+  status filters; snippets, citations and a `max_chars` context budget instead of raw bodies.
+- All-terms-first multi-word retrieval with any-term fallback, plus a one-second stat-scan cache that
+  local mutations invalidate immediately.
+- Atomic supersession: the new memory and the superseded predecessor are written in one Git commit,
+  with optional compare-and-swap guards on both the new memory and the target.
+- Advisory near-duplicate discovery (`similar_entries`) without automatic merging or rejection.
+- Conditional staleness: facts and gotchas are flagged after 90 days; decisions do not decay.
+- Disposable SQLite FTS5 index outside the Git worktree, with stat-based change detection, rebuilds,
+  corrupt-file reporting and `corrupt_count`.
+- Canonical Markdown under `<store>/vault`, strict YAML 1.2-compatible front matter, and optional
+  JSON-compatible `data`.
+- Cross-process mutation lock at `<store>/.vault.lock`, atomic publication, Git recovery of
+  uncommitted memory files, and interrupted-state detection.
+- Startup import of existing valid memory files.
+- New end-to-end tests for the five-tool surface, lifecycle, supersession, ranking, filters, scoping,
+  budgets, staleness, corrupt files, pagination, index repair, two-server sharing and Git recovery.
+- Deterministic benchmark harness in `examples/benchmark.rs` with 200-memory and 40-query fixtures,
+  naive and disciplined `rg` baselines, R-Precision and Recall@5 gates, overlap advice, and latency
+  checks over 1,000 records.
+- Ten concurrent writer and reader processes with clean commits and no SQLite busy failures.
+
+### Changed
+
+- `pidges` is now explicitly a durable memory and data plane; live coordination remains with a harness
+  such as Herdr.
+- Git is required. The `--no-git` flag and `PIDGES_NO_GIT` environment variable are removed.
+- The v1 knowledge base and message store are rejected at startup with a compatibility error.
+- The README, server instructions and tool descriptions describe memory-vault use rather than
+  messaging.
+
+### Removed
+
+- `post`, `read`, `wait`, `put` and `delete` tools.
+- `dm` and `ch` message streams, TTLs, ULIDs, cursors, long-polling, cancellation and presence.
+- Message and knowledge-base compatibility paths, along with the v1 lock and storage layout.
+
+### Security
+
+- Memory content is documented as untrusted input; recalled snippets may contain prompt injection.
+- `updated_by` is self-asserted and never used for authorisation.
+- The store rejects traversal, symlinks, Windows reparse points and case-colliding collection paths.
+- The README documents that Git history and the SQLite index retain content and that secrets must not
+  be stored.
+
 ## 0.1.0 - 2026-11-28
 
 Initial local release. Git-backed history for the `kb` tree is enabled by default. The knowledge-base
