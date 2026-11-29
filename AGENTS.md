@@ -33,8 +33,8 @@ Before you edit:
 - Nothing committed may contain personal information or secrets: no real user names, personal email
   addresses, home-directory paths, machine names, tokens, keys or account IDs, in files, tests,
   examples or commit messages. Use placeholders for machine-specific paths; the owner's handle in
-  project URLs and `CODEOWNERS`, a decision record's `decision-makers`, and functional addresses the
-  code sets for Git commits are exceptions.
+  project URLs and `CODEOWNERS`, the owner's name in a decision record's `decision-makers`, and
+  functional addresses the code sets for Git commits are exceptions.
 - Keep every change working on Windows, macOS and Linux; CI runs the suite on all three.
 
 ## Before committing

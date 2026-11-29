@@ -6,15 +6,14 @@ Index of decision records. Only **accepted** records bind.
 
 ## In force
 
-| Record | Date | Deciders | Question | Confirmation |
-| ------ | ---- | -------- | -------- | ------------ |
-| _none_ | -    | -        | -        | -            |
+| Record                                                 | Date       | Deciders       | Question                           | Confirmation |
+| ------------------------------------------------------ | ---------- | -------------- | ---------------------------------- | ------------ |
+| [ADR-0001](0001-how-the-documentation-is-organised.md) | 2026-11-29 | David Conneely | How the documentation is organised | -            |
 
 ## Non-binding
 
 | Record                                                            | Status     | Date       | Question                                                             |
 | ----------------------------------------------------------------- | ---------- | ---------- | -------------------------------------------------------------------- |
-| [ADR-0001](0001-how-the-documentation-is-organised.md)            | `proposed` | 2026-11-29 | How the documentation is organised                                   |
 | [ADR-0002](0002-what-is-pidges-responsible-for.md)                | `proposed` | 2026-11-29 | What is pidges responsible for, and what is deliberately outside it? |
 | [ADR-0003](0003-does-the-vault-index-repository-documentation.md) | `proposed` | 2026-11-29 | Does the vault index repository documentation?                       |
 | [ADR-0004](0004-does-retrieval-use-embeddings.md)                 | `proposed` | 2026-11-29 | Does retrieval use embeddings?                                       |

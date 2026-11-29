@@ -25,8 +25,8 @@ repos:
   # committer's Git config and OS, so CI skips it and scans Gitleaks' full
   # history instead. check-pii-files and check-pii-history are manual; run
   # them before publishing. The skips allow only the lines where a platform
-  # path placeholder, a functional Git address or the owner's project handle
-  # must appear.
+  # path placeholder, a functional Git address, the owner's project handle or
+  # the owner's name in the decisions index must appear.
   - repo: https://github.com/dconneely/hooks
     rev: e448c9d8157c882c76c152deecb4bdf5007a58b6 # frozen: v0.3.1
     hooks:
@@ -65,6 +65,8 @@ repos:
           - 'bench/corpus\.jsonl:ghcr\.io/[a-z]+/'
           - --skip-line
           - 'docs/decisions/[^/]+\.md:github\.com/[a-z]+/doc-kit([^a-z-]|$)'
+          - --skip-line
+          - 'docs/decisions/README\.md:^\| \[ADR-[0-9]{4}\]'
       - <<: *check-pii
         id: check-pii-msg
       - <<: *check-pii

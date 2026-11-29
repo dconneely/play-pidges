@@ -1,7 +1,7 @@
 ---
-status: "proposed"
+status: "accepted"
 date: 2026-11-29
-decision-makers:
+decision-makers: David Conneely
 ---
 
 # 1. How the documentation is organised
