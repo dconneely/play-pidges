@@ -140,6 +140,7 @@ pub fn canonical_ulid(value: &str) -> Result<String, PidgesError> {
 }
 
 /// Extracts the canonical ULID from a `{ULID}-{slug}.md` filename.
+#[must_use]
 pub fn filename_ulid(filename: &str) -> Option<String> {
     let stem = filename.strip_suffix(".md")?;
     if stem.len() < 26 || !stem.is_char_boundary(26) {
@@ -156,6 +157,7 @@ pub fn filename_ulid(filename: &str) -> Option<String> {
     Some(ulid.to_string().to_ascii_uppercase())
 }
 
+#[must_use]
 pub fn slugify(subject: &str) -> String {
     let ascii = deunicode::deunicode(subject).to_ascii_lowercase();
     let mut slug = String::with_capacity(ascii.len());
@@ -244,7 +246,7 @@ mod tests {
                 assert_eq!(name, "architecture");
                 assert_eq!(id, "01ARZ3NDEKTSV4RRFFQ69G5FAV");
             }
-            _ => panic!("expected stream reference"),
+            Reference::Knowledge { .. } => panic!("expected stream reference"),
         }
         assert!(matches!(
             parse_reference("kb/java/gradle-conventions").unwrap(),

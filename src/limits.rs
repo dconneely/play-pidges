@@ -95,7 +95,9 @@ pub fn page_limit(
         Some(value) if value > maximum as u64 => Err(PidgesError::invalid_argument(format!(
             "limit must be between 1 and {maximum}"
         ))),
-        Some(value) => Ok(value as usize),
+        Some(value) => usize::try_from(value).map_err(|_| {
+            PidgesError::invalid_argument(format!("limit must be between 1 and {maximum}"))
+        }),
     }
 }
 

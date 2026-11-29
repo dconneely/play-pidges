@@ -47,7 +47,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    match run(store_path, !cli.no_git) {
+    match run(&store_path, !cli.no_git) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("pidges: {error}");
@@ -56,8 +56,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: PathBuf, git_enabled: bool) -> Result<(), pidges::error::PidgesError> {
-    let store = Store::open(&path, git_enabled)?;
+fn run(path: &std::path::Path, git_enabled: bool) -> Result<(), pidges::error::PidgesError> {
+    let store = Store::open(path, git_enabled)?;
     eprintln!(
         "pidges {}: serving MCP over stdio, store: {} (kb Git history: {})",
         env!("CARGO_PKG_VERSION"),

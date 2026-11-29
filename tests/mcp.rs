@@ -218,7 +218,7 @@ fn message_ttl_and_expiry() {
         120 * 3600
     );
 
-    for ttl in [json!(0), json!(-1), json!(120.5), json!(0.0000001)] {
+    for ttl in [json!(0), json!(-1), json!(120.5), json!(0.000_000_1)] {
         let error = server.call_error(
             "post",
             json!({

@@ -388,10 +388,7 @@ impl Store {
         Ok(Some(bytes))
     }
 
-    fn read_file_text_optional(
-        &self,
-        path: &Path,
-    ) -> Result<Option<(String, String)>, PidgesError> {
+    fn read_file_text_optional(path: &Path) -> Result<Option<(String, String)>, PidgesError> {
         let Some(bytes) = Self::read_limited(path)? else {
             return Ok(None);
         };
@@ -444,7 +441,7 @@ impl Store {
                 body: &body,
             });
             limits::validate_rendered_document(&content)?;
-            match self.publish_new(&destination_dir, &target, content.as_bytes())? {
+            match Self::publish_new(&destination_dir, &target, content.as_bytes())? {
                 Publish::Published => {
                     return Ok(PostResult {
                         reference: format!("{root}/{destination}/{id}"),
@@ -503,7 +500,7 @@ impl Store {
             });
         };
 
-        let mut candidates = self.message_candidates(&directory)?;
+        let mut candidates = Self::message_candidates(&directory)?;
         candidates.sort_by(|left, right| right.0.cmp(&left.0));
         if let Some(before) = &before {
             candidates.retain(|(id, _)| id < before);
@@ -519,7 +516,7 @@ impl Store {
 
         let mut messages = Vec::new();
         for (id, path) in candidates {
-            match self.parse_message_file(&path, root, &destination, now) {
+            match Self::parse_message_file(&path, root, &destination, now) {
                 Ok(Some(message)) => {
                     debug_assert_eq!(message.id, id);
                     messages.push(message);
@@ -562,7 +559,7 @@ impl Store {
     }
 
     /// Validates a wait request without blocking. Used before spawning a waiter.
-    pub fn validate_wait(&self, request: &WaitRequest) -> Result<(), PidgesError> {
+    pub(crate) fn validate_wait(request: &WaitRequest) -> Result<(), PidgesError> {
         if request.paths.is_empty() || request.paths.len() > MAX_WAIT_PATHS {
             return Err(PidgesError::invalid_argument(format!(
                 "paths must contain between 1 and {MAX_WAIT_PATHS} destinations"
@@ -587,7 +584,7 @@ impl Store {
         request: WaitRequest,
         cancelled: &AtomicBool,
     ) -> Result<WaitResult, PidgesError> {
-        self.validate_wait(&request)?;
+        Self::validate_wait(&request)?;
         let mut paths = BTreeSet::new();
         for path in &request.paths {
             let (root, destination) = names::parse_stream_path(path)?;
@@ -609,7 +606,7 @@ impl Store {
             if cancelled.load(Ordering::SeqCst) {
                 return Ok(WaitResult {
                     messages: Vec::new(),
-                    cursor: after.clone(),
+                    cursor: after,
                     timed_out: false,
                     cancelled: true,
                 });
@@ -630,11 +627,10 @@ impl Store {
             }
             if after.is_some() {
                 messages.sort_by(|left, right| left.id.cmp(&right.id));
-                messages.truncate(limit);
             } else {
                 messages.sort_by(|left, right| right.id.cmp(&left.id));
-                messages.truncate(limit);
             }
+            messages.truncate(limit);
             if !messages.is_empty() {
                 let cursor = messages
                     .iter()
@@ -657,7 +653,7 @@ impl Store {
             if now >= deadline {
                 return Ok(WaitResult {
                     messages: Vec::new(),
-                    cursor: after.clone(),
+                    cursor: after,
                     timed_out: true,
                     cancelled: false,
                 });
@@ -673,18 +669,17 @@ impl Store {
                 let Some(directory) = self.existing_dir(&[root, &name])? else {
                     return Ok(None);
                 };
-                let Some(path) = self.find_message_file(&directory, &id)? else {
+                let Some(path) = Self::find_message_file(&directory, &id)? else {
                     return Ok(None);
                 };
-                match self.parse_message_file(&path, root, &name, Utc::now())? {
-                    Some(message) => serde_json::to_value(message)
-                        .map(Some)
-                        .map_err(|error| PidgesError::internal(error.to_string())),
-                    None => {
-                        let _ = remove_if_exists(&path);
-                        Ok(None)
-                    }
-                }
+                let Some(message) = Self::parse_message_file(&path, root, &name, Utc::now())?
+                else {
+                    let _ = remove_if_exists(&path);
+                    return Ok(None);
+                };
+                serde_json::to_value(message)
+                    .map(Some)
+                    .map_err(|error| PidgesError::internal(error.to_string()))
             }
             names::Reference::Knowledge { name, key } => {
                 let Some(directory) = self.existing_dir(&["kb", &name])? else {
@@ -693,7 +688,7 @@ impl Store {
                 let Some(path) = Self::locate_kb_file(&directory, &key)? else {
                     return Ok(None);
                 };
-                self.parse_knowledge_file(&path, &name, &key)?
+                Self::parse_knowledge_file(&path, &name, &key)?
                     .map(|entry| {
                         serde_json::to_value(entry)
                             .map_err(|error| PidgesError::internal(error.to_string()))
@@ -764,7 +759,7 @@ impl Store {
         if let Some(git) = &self.git {
             git.recover_dirty_entries(None)?;
         }
-        self.replace_file(&directory, &target, content.as_bytes())?;
+        Self::replace_file(&directory, &target, content.as_bytes())?;
         let relative_path = format!("{destination}/{}.md", request.key);
         if let Some(git) = &self.git {
             git.commit_put(
@@ -798,7 +793,7 @@ impl Store {
                 let Some(directory) = self.existing_dir(&[root, &name])? else {
                     return Ok(DeleteResult { deleted: false });
                 };
-                let Some(path) = self.find_message_file(&directory, &id)? else {
+                let Some(path) = Self::find_message_file(&directory, &id)? else {
                     return Ok(DeleteResult { deleted: false });
                 };
                 if let Some(expected) = expected_revision {
@@ -885,8 +880,8 @@ impl Store {
                 };
                 (directory, false)
             }
-            "kb" => match name {
-                Some(name) => {
+            "kb" => {
+                if let Some(name) = name {
                     names::validate_name("knowledge destination name", name)?;
                     let Some(directory) = self.existing_dir(&["kb", name])? else {
                         return Ok(ListResult {
@@ -895,8 +890,7 @@ impl Store {
                         });
                     };
                     (directory, true)
-                }
-                None => {
+                } else {
                     let Some(directory) = self.existing_dir(&["kb"])? else {
                         return Ok(ListResult {
                             entries: Vec::new(),
@@ -905,7 +899,7 @@ impl Store {
                     };
                     (directory, false)
                 }
-            },
+            }
             _ => {
                 return Err(PidgesError::invalid_argument(
                     "root must be one of dm, ch, or kb",
@@ -996,7 +990,7 @@ impl Store {
         })
     }
 
-    fn message_candidates(&self, directory: &Path) -> Result<Vec<(String, PathBuf)>, PidgesError> {
+    fn message_candidates(directory: &Path) -> Result<Vec<(String, PathBuf)>, PidgesError> {
         let read_dir = match fs::read_dir(directory) {
             Ok(read_dir) => read_dir,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1046,11 +1040,7 @@ impl Store {
         Ok(candidates)
     }
 
-    fn find_message_file(
-        &self,
-        directory: &Path,
-        id: &str,
-    ) -> Result<Option<PathBuf>, PidgesError> {
+    fn find_message_file(directory: &Path, id: &str) -> Result<Option<PathBuf>, PidgesError> {
         let read_dir = match fs::read_dir(directory) {
             Ok(read_dir) => read_dir,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1166,7 +1156,6 @@ impl Store {
     }
 
     fn parse_message_file(
-        &self,
         path: &Path,
         root: &str,
         destination: &str,
@@ -1179,7 +1168,7 @@ impl Store {
         let file_id = names::filename_ulid(filename).ok_or_else(|| {
             PidgesError::storage(format!("not a message filename: {}", path.display()))
         })?;
-        let Some((text, revision)) = self.read_file_text_optional(path)? else {
+        let Some((text, revision)) = Self::read_file_text_optional(path)? else {
             return Ok(None);
         };
         let parsed = frontmatter::parse_document(&text)?;
@@ -1220,12 +1209,11 @@ impl Store {
     }
 
     fn parse_knowledge_file(
-        &self,
         path: &Path,
         destination: &str,
         key: &str,
     ) -> Result<Option<KnowledgeEntry>, PidgesError> {
-        let Some((text, revision)) = self.read_file_text_optional(path)? else {
+        let Some((text, revision)) = Self::read_file_text_optional(path)? else {
             return Ok(None);
         };
         let parsed = frontmatter::parse_document(&text)?;
@@ -1266,7 +1254,6 @@ impl Store {
     }
 
     fn publish_new(
-        &self,
         directory: &Path,
         target: &Path,
         content: &[u8],
@@ -1294,12 +1281,7 @@ impl Store {
         }
     }
 
-    fn replace_file(
-        &self,
-        directory: &Path,
-        target: &Path,
-        content: &[u8],
-    ) -> Result<(), PidgesError> {
+    fn replace_file(directory: &Path, target: &Path, content: &[u8]) -> Result<(), PidgesError> {
         let temporary = write_temporary(directory, content)?;
         if let Err(error) = retry_io(|| fs::rename(&temporary, target)) {
             let _ = remove_file_retry(&temporary);
@@ -1527,4 +1509,4 @@ fn sync_directory(directory: &Path) {
 }
 
 #[cfg(not(unix))]
-fn sync_directory(_directory: &Path) {}
+const fn sync_directory(_directory: &Path) {}

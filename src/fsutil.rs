@@ -1,6 +1,7 @@
 use std::fs;
 
 /// Detects symlinks and Windows reparse points such as junctions.
+#[must_use]
 pub fn is_link_like(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {

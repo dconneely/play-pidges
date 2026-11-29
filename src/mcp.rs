@@ -1,3 +1,7 @@
+// `Option<Option<T>>` preserves the distinction between an absent field and an
+// explicit JSON null, which MCP tool arguments require.
+#![allow(clippy::option_option)]
+
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -219,21 +223,18 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                     timeout_seconds: args.timeout_seconds,
                     limit: args.limit,
                 };
-                if let Err(error) = store.validate_wait(&request) {
+                if let Err(error) = Store::validate_wait(&request) {
                     write_response(&writer, &ok_response(id, tool_error(&error)))?;
                     continue;
                 }
                 let key = request_key(&id);
                 let cancel = Arc::new(AtomicBool::new(false));
-                let mut registry = match cancellations.lock() {
-                    Ok(registry) => registry,
-                    Err(_) => {
-                        write_response(
-                            &writer,
-                            &error_response(id, -32603, "server wait registry is unavailable"),
-                        )?;
-                        continue;
-                    }
+                let Ok(mut registry) = cancellations.lock() else {
+                    write_response(
+                        &writer,
+                        &error_response(id, -32603, "server wait registry is unavailable"),
+                    )?;
+                    continue;
                 };
                 let previous = registry.get(&key).cloned();
                 if registry.len() >= MAX_ACTIVE_WAITS && previous.is_none() {
@@ -263,8 +264,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                     if let Ok(mut registry) = registry.lock() {
                         let is_current = registry
                             .get(&key)
-                            .map(|current| Arc::ptr_eq(current, &cancel))
-                            .unwrap_or(false);
+                            .is_some_and(|current| Arc::ptr_eq(current, &cancel));
                         if is_current {
                             registry.remove(&key);
                         }
@@ -292,7 +292,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
 }
 
 fn request_key(id: &Value) -> String {
-    serde_json::to_string(id).unwrap_or_default()
+    id.to_string()
 }
 
 fn cancelled_request_id(raw: &str) -> Option<Value> {
@@ -601,7 +601,7 @@ fn tool_error(error: &PidgesError) -> Value {
     })
 }
 
-fn tool_names() -> [&'static str; 7] {
+const fn tool_names() -> [&'static str; 7] {
     ["post", "read", "wait", "list", "get", "put", "delete"]
 }
 

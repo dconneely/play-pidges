@@ -6,11 +6,13 @@ use crate::error::PidgesError;
 use crate::limits::{DEFAULT_TTL_HOURS, MAX_TTL_HOURS};
 
 /// Samples the clock once, for use by both the timestamp and the ULID.
+#[must_use]
 pub fn sample_now() -> (DateTime<Utc>, SystemTime) {
     let system_time = SystemTime::now();
     (DateTime::<Utc>::from(system_time), system_time)
 }
 
+#[must_use]
 pub fn format_time(value: &DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
 }

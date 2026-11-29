@@ -78,10 +78,12 @@ impl PidgesError {
         Self::new(ErrorCode::InternalError, message)
     }
 
+    #[must_use]
     pub fn io(context: &str, error: std::io::Error) -> Self {
         Self::storage(format!("{context}: {error}"))
     }
 
+    #[must_use]
     pub fn payload(&self) -> Value {
         json!({
             "error": {

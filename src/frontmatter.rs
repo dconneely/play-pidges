@@ -30,6 +30,7 @@ pub struct KnowledgeDoc<'a> {
     pub body: &'a str,
 }
 
+#[must_use]
 pub fn render_message(doc: &MessageDoc<'_>) -> String {
     let mut out = String::new();
     out.push_str("---\n");
@@ -43,6 +44,7 @@ pub fn render_message(doc: &MessageDoc<'_>) -> String {
     out
 }
 
+#[must_use]
 pub fn render_knowledge(doc: &KnowledgeDoc<'_>) -> String {
     let mut out = String::new();
     out.push_str("---\n");
@@ -442,32 +444,34 @@ fn parse_integer(text: &str) -> Result<Option<Value>, PidgesError> {
         return Ok(None);
     }
 
-    let magnitude = u128::from_str_radix(digits, radix).map_err(|_| {
-        PidgesError::invalid_data(format!(
-            "YAML integer {text:?} is outside the supported JSON numeric range"
-        ))
-    })?;
+    let magnitude = u128::from_str_radix(digits, radix).map_err(|_| numeric_range_error(text))?;
 
     if negative {
-        if magnitude > (i64::MAX as u128) + 1 {
-            return Err(PidgesError::invalid_data(format!(
-                "YAML integer {text:?} is outside the supported JSON numeric range"
-            )));
+        let max_negative = u128::from(i64::MAX.unsigned_abs()) + 1;
+        if magnitude > max_negative {
+            return Err(numeric_range_error(text));
         }
-        let value = -(magnitude as i128);
-        return Ok(Some(Value::Number(Number::from(value as i64))));
+        let value = i128::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
+        let value = i64::try_from(-value).map_err(|_| numeric_range_error(text))?;
+        return Ok(Some(Value::Number(Number::from(value))));
     }
 
-    if magnitude > u64::MAX as u128 {
-        return Err(PidgesError::invalid_data(format!(
-            "YAML integer {text:?} is outside the supported JSON numeric range"
-        )));
+    if magnitude > u128::from(u64::MAX) {
+        return Err(numeric_range_error(text));
     }
-    if magnitude <= i64::MAX as u128 {
-        Ok(Some(Value::Number(Number::from(magnitude as i64))))
+    if magnitude <= u128::from(i64::MAX.unsigned_abs()) {
+        let value = i64::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
+        Ok(Some(Value::Number(Number::from(value))))
     } else {
-        Ok(Some(Value::Number(Number::from(magnitude as u64))))
+        let value = u64::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
+        Ok(Some(Value::Number(Number::from(value))))
     }
+}
+
+fn numeric_range_error(text: &str) -> PidgesError {
+    PidgesError::invalid_data(format!(
+        "YAML integer {text:?} is outside the supported JSON numeric range"
+    ))
 }
 
 fn parse_float(text: &str) -> Result<Option<Value>, PidgesError> {

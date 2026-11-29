@@ -438,7 +438,7 @@ impl GitKb {
                 Ok(metadata) if is_link_like(&metadata) || !metadata.is_file() => continue,
                 Ok(_) => existing.push(path.clone()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(path.clone())
+                    missing.push(path.clone());
                 }
                 Err(error) => {
                     return Err(PidgesError::git(format!(
@@ -541,7 +541,7 @@ fn base_command(store_root: &Path, worktree: &Path) -> Command {
     command
 }
 
-fn null_device() -> &'static str {
+const fn null_device() -> &'static str {
     if cfg!(windows) {
         "NUL"
     } else {
@@ -629,13 +629,7 @@ fn parse_status(bytes: &[u8]) -> Vec<GitStatusEntry> {
             path,
             unmerged: matches!(
                 (x, y),
-                (b'D', b'D')
-                    | (b'A', b'U')
-                    | (b'U', b'D')
-                    | (b'U', b'A')
-                    | (b'D', b'U')
-                    | (b'A', b'A')
-                    | (b'U', b'U')
+                (b'D' | b'U', b'D') | (b'A' | b'D' | b'U', b'U') | (b'U' | b'A', b'A')
             ),
         });
     }
@@ -757,8 +751,7 @@ mod tests {
         let available = Command::new("git")
             .arg("--version")
             .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|output| output.status.success());
         if !available {
             return;
         }
