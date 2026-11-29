@@ -62,12 +62,26 @@ pub struct WaitRequest {
     pub limit: Option<u64>,
 }
 
+pub(crate) struct ValidatedWait {
+    paths: Vec<String>,
+    after: Option<String>,
+    limit: usize,
+    timeout: Duration,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WaitResult {
     pub messages: Vec<Message>,
     pub cursor: Option<String>,
     pub timed_out: bool,
     pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedRevision {
+    Any,
+    CreateOnly,
+    Match(String),
 }
 
 #[derive(Debug, Clone)]
@@ -78,9 +92,7 @@ pub struct PutRequest {
     pub subject: String,
     pub body: Option<String>,
     pub data: Option<Value>,
-    /// `None` means unconditional. `Some(None)` means create-only.
-    /// `Some(Some(revision))` is a compare-and-swap.
-    pub expected_revision: Option<Option<String>>,
+    pub expected_revision: ExpectedRevision,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,7 +164,7 @@ impl Store {
             .map_err(|error| PidgesError::io("cannot create the storage root", error))?;
         let root = dunce::canonicalize(path)
             .map_err(|error| PidgesError::io("cannot resolve the storage root", error))?;
-        let store = Self {
+        let mut store = Self {
             root,
             kb_mutex: Mutex::new(()),
             git: None,
@@ -170,11 +182,11 @@ impl Store {
                 None
             }
         };
-        let mut store = store;
         store.git = git;
         Ok(store)
     }
 
+    #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -558,33 +570,14 @@ impl Store {
         })
     }
 
-    /// Validates a wait request without blocking. Used before spawning a waiter.
-    pub(crate) fn validate_wait(request: &WaitRequest) -> Result<(), PidgesError> {
+    /// Validates and normalises a wait request once, before a waiter thread is
+    /// spawned.
+    pub(crate) fn prepare_wait(request: WaitRequest) -> Result<ValidatedWait, PidgesError> {
         if request.paths.is_empty() || request.paths.len() > MAX_WAIT_PATHS {
             return Err(PidgesError::invalid_argument(format!(
                 "paths must contain between 1 and {MAX_WAIT_PATHS} destinations"
             )));
         }
-        for path in &request.paths {
-            names::parse_stream_path(path)?;
-        }
-        limits::page_limit(request.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)?;
-        limits::wait_timeout(request.timeout_seconds)?;
-        if let Some(after) = &request.after {
-            names::canonical_ulid(after)
-                .map_err(|error| PidgesError::invalid_argument(error.message))?;
-        }
-        Ok(())
-    }
-
-    /// Long-poll one or more streams until a matching message arrives, the
-    /// timeout expires, or the caller cancels.
-    pub fn wait(
-        &self,
-        request: WaitRequest,
-        cancelled: &AtomicBool,
-    ) -> Result<WaitResult, PidgesError> {
-        Self::validate_wait(&request)?;
         let mut paths = BTreeSet::new();
         for path in &request.paths {
             let (root, destination) = names::parse_stream_path(path)?;
@@ -600,6 +593,27 @@ impl Store {
                     .map_err(|error| PidgesError::invalid_argument(error.message))
             })
             .transpose()?;
+        Ok(ValidatedWait {
+            paths: paths.into_iter().collect(),
+            after,
+            limit,
+            timeout,
+        })
+    }
+
+    /// Long-poll one or more streams until a matching message arrives, the
+    /// timeout expires, or the caller cancels.
+    pub(crate) fn wait(
+        &self,
+        request: ValidatedWait,
+        cancelled: &AtomicBool,
+    ) -> Result<WaitResult, PidgesError> {
+        let ValidatedWait {
+            paths,
+            after,
+            limit,
+            timeout,
+        } = request;
         let deadline = Instant::now() + timeout;
 
         loop {
@@ -632,12 +646,7 @@ impl Store {
             }
             messages.truncate(limit);
             if !messages.is_empty() {
-                let cursor = messages
-                    .iter()
-                    .map(|message| &message.id)
-                    .max()
-                    .cloned()
-                    .or_else(|| after.clone());
+                let cursor = messages.iter().map(|message| &message.id).max().cloned();
                 if after.is_some() {
                     messages.reverse();
                 }
@@ -721,15 +730,15 @@ impl Store {
         let current = Self::file_revision(&target)?;
 
         match &request.expected_revision {
-            None => {}
-            Some(None) => {
+            ExpectedRevision::Any => {}
+            ExpectedRevision::CreateOnly => {
                 if current.is_some() {
                     return Err(PidgesError::stale_revision(
                         "knowledge entry already exists; expected_revision was null",
                     ));
                 }
             }
-            Some(Some(expected)) => match &current {
+            ExpectedRevision::Match(expected) => match &current {
                 None => {
                     return Err(PidgesError::stale_revision(format!(
                         "knowledge entry does not exist; expected revision {expected} not found"
@@ -861,8 +870,8 @@ impl Store {
         cursor: Option<&str>,
     ) -> Result<ListResult, PidgesError> {
         let limit = limits::page_limit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)?;
-        if cursor.is_some() {
-            names::validate_name("cursor", cursor.unwrap_or_default())?;
+        if let Some(cursor) = cursor {
+            names::validate_name("cursor", cursor)?;
         }
 
         let (directory, key_mode) = match root {
@@ -1377,7 +1386,7 @@ fn remove_if_exists(path: &Path) -> Result<bool, PidgesError> {
     }
 }
 
-/// Detects symlinks and Windows reparse points such as junctions.
+/// Removes a temporary file older than one hour.
 fn remove_if_stale(path: &Path) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return;
@@ -1408,29 +1417,13 @@ fn cleanup_stale_files(directory: &Path, prefix: &str, suffix: &str) {
     let Ok(read_dir) = fs::read_dir(directory) else {
         return;
     };
-    let now = SystemTime::now();
     for entry in read_dir.flatten() {
         let file_name = entry.file_name();
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        if !file_name.starts_with(prefix) || !file_name.ends_with(suffix) {
-            continue;
-        }
-        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        let Ok(age) = now.duration_since(modified) else {
-            continue;
-        };
-        if age >= Duration::from_secs(3600) {
-            let _ = remove_file_retry(&entry.path());
+        if file_name.starts_with(prefix) && file_name.ends_with(suffix) {
+            remove_if_stale(&entry.path());
         }
     }
 }

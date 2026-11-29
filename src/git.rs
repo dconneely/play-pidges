@@ -257,25 +257,9 @@ impl GitKb {
             "MERGE_HEAD",
             "REBASE_HEAD",
             "CHERRY_PICK_HEAD",
+            "rebase-merge",
+            "rebase-apply",
         ] {
-            let path = self.git_dir.join(state);
-            match fs::symlink_metadata(&path) {
-                Ok(_) => {
-                    return Err(PidgesError::git(format!(
-                        "interrupted Git state detected at {}; repair the repository before mutating knowledge",
-                        path.display()
-                    )))
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(PidgesError::git(format!(
-                        "cannot inspect {}: {error}",
-                        path.display()
-                    )))
-                }
-            }
-        }
-        for state in ["rebase-merge", "rebase-apply"] {
             let path = self.git_dir.join(state);
             match fs::symlink_metadata(&path) {
                 Ok(_) => {
@@ -523,12 +507,13 @@ fn base_command(store_root: &Path, worktree: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(worktree);
     for (key, _) in std::env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
+        let lossy = key.to_string_lossy();
+        if lossy
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"GIT_"))
         {
-            command.env_remove(key);
+            command.env_remove(&key);
         }
     }
     command
@@ -610,41 +595,35 @@ struct GitStatusEntry {
 }
 
 fn parse_status(bytes: &[u8]) -> Vec<GitStatusEntry> {
-    let fields: Vec<&[u8]> = bytes
+    bytes
         .split(|byte| *byte == 0)
-        .filter(|field| !field.is_empty())
-        .collect();
-    let mut entries = Vec::new();
-    let mut index = 0;
-    while index < fields.len() {
-        let record = fields[index];
-        index += 1;
-        if record.len() < 4 {
-            continue;
-        }
-        let x = record[0];
-        let y = record[1];
-        let path = String::from_utf8_lossy(&record[3..]).to_string();
-        entries.push(GitStatusEntry {
-            path,
-            unmerged: matches!(
-                (x, y),
-                (b'D' | b'U', b'D') | (b'A' | b'D' | b'U', b'U') | (b'U' | b'A', b'A')
-            ),
-        });
-    }
-    entries
+        .filter(|record| record.len() >= 4)
+        .map(|record| {
+            let x = record[0];
+            let y = record[1];
+            let path = String::from_utf8_lossy(&record[3..]).to_string();
+            GitStatusEntry {
+                path,
+                unmerged: matches!(
+                    (x, y),
+                    (b'D' | b'U', b'D') | (b'A' | b'D' | b'U', b'U') | (b'U' | b'A', b'A')
+                ),
+            }
+        })
+        .collect()
 }
 
 fn is_valid_kb_relative_path(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+    let Some((destination, file_name)) = path.split_once('/') else {
+        return false;
+    };
+    if destination.is_empty() || file_name.is_empty() || file_name.contains('/') {
         return false;
     }
-    if names::validate_name("knowledge destination name", parts[0]).is_err() {
+    if names::validate_name("knowledge destination name", destination).is_err() {
         return false;
     }
-    let Some(key) = parts[1].strip_suffix(".md") else {
+    let Some(key) = file_name.strip_suffix(".md") else {
         return false;
     };
     names::validate_name("knowledge key", key).is_ok()

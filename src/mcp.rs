@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::error::PidgesError;
-use crate::store::{PostRequest, PutRequest, ReadRequest, Store, WaitRequest};
+use crate::store::{ExpectedRevision, PostRequest, PutRequest, ReadRequest, Store, WaitRequest};
 
 const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -121,19 +121,19 @@ const MAX_ACTIVE_WAITS: usize = 16;
 
 struct Session {
     initialized: bool,
-    protocol_version: String,
+    protocol_version: &'static str,
 }
 
 impl Session {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             initialized: false,
-            protocol_version: LATEST_PROTOCOL_VERSION.to_string(),
+            protocol_version: LATEST_PROTOCOL_VERSION,
         }
     }
 
     fn supports_structured_content(&self) -> bool {
-        self.protocol_version.as_str() >= "2025-06-18"
+        self.protocol_version >= "2025-06-18"
     }
 }
 
@@ -203,7 +203,17 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
         if raw.is_empty() {
             continue;
         }
-        if let Some(request_id) = cancelled_request_id(raw) {
+        let value: Value = match serde_json::from_str(raw) {
+            Ok(value) => value,
+            Err(error) => {
+                write_response(
+                    &writer,
+                    &error_response(Value::Null, -32700, format!("parse error: {error}")),
+                )?;
+                continue;
+            }
+        };
+        if let Some(request_id) = cancelled_request_id(&value) {
             if let Ok(registry) = cancellations.lock() {
                 if let Some(flag) = registry.get(&request_key(&request_id)) {
                     flag.store(true, Ordering::SeqCst);
@@ -212,21 +222,23 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
             continue;
         }
 
-        match process_message(store.as_ref(), &mut session, raw) {
+        match process_message(store.as_ref(), &mut session, value) {
             Outcome::None => {}
             Outcome::Response(response) => write_response(&writer, &response)?,
             Outcome::Wait { id, args } => {
                 let structured = session.supports_structured_content();
-                let request = WaitRequest {
+                let request = match Store::prepare_wait(WaitRequest {
                     paths: args.paths,
                     after: args.after,
                     timeout_seconds: args.timeout_seconds,
                     limit: args.limit,
+                }) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        write_response(&writer, &ok_response(id, tool_error(&error)))?;
+                        continue;
+                    }
                 };
-                if let Err(error) = Store::validate_wait(&request) {
-                    write_response(&writer, &ok_response(id, tool_error(&error)))?;
-                    continue;
-                }
                 let key = request_key(&id);
                 let cancel = Arc::new(AtomicBool::new(false));
                 let Ok(mut registry) = cancellations.lock() else {
@@ -295,8 +307,7 @@ fn request_key(id: &Value) -> String {
     id.to_string()
 }
 
-fn cancelled_request_id(raw: &str) -> Option<Value> {
-    let value: Value = serde_json::from_str(raw).ok()?;
+fn cancelled_request_id(value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     if object.contains_key("id") {
         return None;
@@ -340,18 +351,8 @@ fn write_response(writer: &Mutex<io::Stdout>, response: &Value) -> Result<(), Pi
         .map_err(|error| PidgesError::io("cannot write MCP output", error))
 }
 
-fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
-    let value: Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(error) => {
-            return Outcome::Response(error_response(
-                Value::Null,
-                -32700,
-                format!("parse error: {error}"),
-            ))
-        }
-    };
-    let Some(object) = value.as_object() else {
+fn process_message(store: &Store, session: &mut Session, value: Value) -> Outcome {
+    let Value::Object(mut object) = value else {
         return Outcome::Response(error_response(
             Value::Null,
             -32600,
@@ -365,10 +366,10 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
             "invalid request: jsonrpc must be \"2.0\"",
         ));
     }
-    let id = match object.get("id") {
+    let id = match object.remove("id") {
         None => None,
-        Some(Value::String(value)) => Some(Value::String(value.clone())),
-        Some(Value::Number(value)) => Some(Value::Number(value.clone())),
+        Some(Value::String(value)) => Some(Value::String(value)),
+        Some(Value::Number(value)) => Some(Value::Number(value)),
         Some(_) => {
             return Outcome::Response(error_response(
                 Value::Null,
@@ -377,14 +378,21 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
             ))
         }
     };
-    let Some(method) = object.get("method").and_then(Value::as_str) else {
+    let Some(method) = object.remove("method") else {
         return Outcome::Response(error_response(
             id.unwrap_or(Value::Null),
             -32600,
             "invalid request: missing method",
         ));
     };
-    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let Some(method) = method.as_str().map(str::to_owned) else {
+        return Outcome::Response(error_response(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "invalid request: missing method",
+        ));
+    };
+    let params = object.remove("params").unwrap_or(Value::Null);
 
     let Some(id) = id else {
         return Outcome::None;
@@ -393,10 +401,10 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
         return Outcome::Response(error_response(id, -32002, "server not initialized"));
     }
 
-    let response = match method {
+    let response = match method.as_str() {
         "initialize" => {
             let (result, version) = initialize_result(&params);
-            session.protocol_version = version.to_string();
+            session.protocol_version = version;
             session.initialized = true;
             ok_response(id, result)
         }
@@ -404,7 +412,7 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
         "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
         "tools/call" => {
             if is_wait_call(&params) {
-                return match parse_wait_arguments(&params) {
+                return match parse_wait_arguments(params) {
                     Ok(args) => Outcome::Wait { id, args },
                     Err(ToolCallError::Protocol(message)) => {
                         Outcome::Response(error_response(id, -32602, message))
@@ -414,7 +422,7 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
                     }
                 };
             }
-            match call_tool(store, session, &params) {
+            match call_tool(store, session, params) {
                 Ok(result) => ok_response(id, result),
                 Err(ToolCallError::Protocol(message)) => error_response(id, -32602, message),
                 Err(ToolCallError::Tool(error)) => ok_response(id, tool_error(&error)),
@@ -429,11 +437,13 @@ fn is_wait_call(params: &Value) -> bool {
     params.get("name").and_then(Value::as_str) == Some("wait")
 }
 
-fn parse_wait_arguments(params: &Value) -> Result<WaitArgs, ToolCallError> {
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+fn parse_wait_arguments(params: Value) -> Result<WaitArgs, ToolCallError> {
+    let Value::Object(mut object) = params else {
+        return Err(ToolCallError::Protocol(
+            "tools/call arguments must be an object".to_string(),
+        ));
+    };
+    let arguments = object.remove("arguments").unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
         return Err(ToolCallError::Protocol(
             "tools/call arguments must be an object".to_string(),
@@ -487,25 +497,27 @@ enum ToolCallError {
     Tool(PidgesError),
 }
 
-fn call_tool(store: &Store, session: &Session, params: &Value) -> Result<Value, ToolCallError> {
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
+fn call_tool(store: &Store, session: &Session, params: Value) -> Result<Value, ToolCallError> {
+    let Value::Object(mut object) = params else {
+        return Err(ToolCallError::Protocol(
+            "tools/call params must be an object".to_string(),
+        ));
+    };
+    let name = object
+        .remove("name")
+        .and_then(|value| value.as_str().map(str::to_owned))
         .ok_or_else(|| ToolCallError::Protocol("tools/call requires a tool name".to_string()))?;
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let arguments = object.remove("arguments").unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
         return Err(ToolCallError::Protocol(
             "tools/call arguments must be an object".to_string(),
         ));
     }
-    if !tool_names().contains(&name) {
+    if !tool_names().contains(&name.as_str()) {
         return Err(ToolCallError::Protocol(format!("unknown tool: {name}")));
     }
 
-    let result = dispatch_tool(store, name, arguments).map_err(ToolCallError::Tool)?;
+    let result = dispatch_tool(store, &name, arguments).map_err(ToolCallError::Tool)?;
     Ok(tool_success(result, session.supports_structured_content()))
 }
 
@@ -556,7 +568,11 @@ fn dispatch_tool(store: &Store, name: &str, arguments: Value) -> Result<Value, P
                 subject: args.subject,
                 body: args.body,
                 data: args.data.map(|value| value.unwrap_or(Value::Null)),
-                expected_revision: args.expected_revision,
+                expected_revision: match args.expected_revision {
+                    None => ExpectedRevision::Any,
+                    Some(None) => ExpectedRevision::CreateOnly,
+                    Some(Some(revision)) => ExpectedRevision::Match(revision),
+                },
             })?;
             to_json(result)?
         }

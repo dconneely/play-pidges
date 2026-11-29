@@ -87,18 +87,15 @@ pub fn page_limit(
     default: usize,
     maximum: usize,
 ) -> Result<usize, PidgesError> {
-    match requested {
-        None => Ok(default),
-        Some(0) => Err(PidgesError::invalid_argument(format!(
-            "limit must be between 1 and {maximum}"
-        ))),
-        Some(value) if value > maximum as u64 => Err(PidgesError::invalid_argument(format!(
-            "limit must be between 1 and {maximum}"
-        ))),
-        Some(value) => usize::try_from(value).map_err(|_| {
+    let Some(value) = requested else {
+        return Ok(default);
+    };
+    usize::try_from(value)
+        .ok()
+        .filter(|value| (1..=maximum).contains(value))
+        .ok_or_else(|| {
             PidgesError::invalid_argument(format!("limit must be between 1 and {maximum}"))
-        }),
-    }
+        })
 }
 
 pub fn wait_timeout(requested: Option<f64>) -> Result<Duration, PidgesError> {

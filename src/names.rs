@@ -56,13 +56,17 @@ fn is_windows_reserved(value: &str) -> bool {
 
 /// Parses `dm/<name>` or `ch/<name>`.
 pub fn parse_stream_path(path: &str) -> Result<(&'static str, String), PidgesError> {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 2 {
+    let Some((root, name)) = path.split_once('/') else {
+        return Err(PidgesError::invalid_path(
+            "message paths must be exactly dm/<name> or ch/<name>",
+        ));
+    };
+    if name.contains('/') {
         return Err(PidgesError::invalid_path(
             "message paths must be exactly dm/<name> or ch/<name>",
         ));
     }
-    let root = match parts[0] {
+    let root = match root {
         "dm" => "dm",
         "ch" => "ch",
         "kb" => {
@@ -72,20 +76,24 @@ pub fn parse_stream_path(path: &str) -> Result<(&'static str, String), PidgesErr
         }
         _ => return Err(PidgesError::invalid_path("path root must be dm or ch")),
     };
-    validate_name("destination name", parts[1])?;
-    Ok((root, parts[1].to_string()))
+    validate_name("destination name", name)?;
+    Ok((root, name.to_string()))
 }
 
 /// Parses `kb/<name>`.
 pub fn parse_kb_path(path: &str) -> Result<String, PidgesError> {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 2 || parts[0] != "kb" {
+    let Some((root, name)) = path.split_once('/') else {
+        return Err(PidgesError::invalid_path(
+            "knowledge paths must be exactly kb/<name>",
+        ));
+    };
+    if root != "kb" || name.contains('/') {
         return Err(PidgesError::invalid_path(
             "knowledge paths must be exactly kb/<name>",
         ));
     }
-    validate_name("knowledge destination name", parts[1])?;
-    Ok(parts[1].to_string())
+    validate_name("knowledge destination name", name)?;
+    Ok(name.to_string())
 }
 
 pub enum Reference {
@@ -102,29 +110,37 @@ pub enum Reference {
 
 /// Parses `dm/<name>/<ULID>`, `ch/<name>/<ULID>`, or `kb/<name>/<key>`.
 pub fn parse_reference(reference: &str) -> Result<Reference, PidgesError> {
-    let parts: Vec<&str> = reference.split('/').collect();
-    if parts.len() != 3 {
+    let Some((root, rest)) = reference.split_once('/') else {
+        return Err(PidgesError::invalid_path(
+            "references must be <root>/<name>/<id-or-key>",
+        ));
+    };
+    let Some((name, tail)) = rest.split_once('/') else {
+        return Err(PidgesError::invalid_path(
+            "references must be <root>/<name>/<id-or-key>",
+        ));
+    };
+    if tail.contains('/') {
         return Err(PidgesError::invalid_path(
             "references must be <root>/<name>/<id-or-key>",
         ));
     }
-    match parts[0] {
+    match root {
         "dm" | "ch" => {
-            validate_name("destination name", parts[1])?;
-            let id = canonical_ulid(parts[2])?;
-            let root = if parts[0] == "dm" { "dm" } else { "ch" };
+            validate_name("destination name", name)?;
+            let id = canonical_ulid(tail)?;
             Ok(Reference::Stream {
-                root,
-                name: parts[1].to_string(),
+                root: if root == "dm" { "dm" } else { "ch" },
+                name: name.to_string(),
                 id,
             })
         }
         "kb" => {
-            validate_name("knowledge destination name", parts[1])?;
-            validate_name("knowledge key", parts[2])?;
+            validate_name("knowledge destination name", name)?;
+            validate_name("knowledge key", tail)?;
             Ok(Reference::Knowledge {
-                name: parts[1].to_string(),
-                key: parts[2].to_string(),
+                name: name.to_string(),
+                key: tail.to_string(),
             })
         }
         _ => Err(PidgesError::invalid_path(

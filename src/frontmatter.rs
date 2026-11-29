@@ -67,7 +67,7 @@ fn push_plain_field(out: &mut String, key: &str, value: &str) {
 fn push_quoted_field(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push_str(": ");
-    out.push_str(&quote_string(value));
+    push_quoted(out, value);
     out.push('\n');
 }
 
@@ -86,7 +86,7 @@ fn push_data_field(out: &mut String, data: Option<&Value>) {
         }
         _ => {
             out.push_str("data: ");
-            out.push_str(&scalar_text(data));
+            push_scalar(out, data);
             out.push('\n');
         }
     }
@@ -100,10 +100,9 @@ fn finish_document(out: &mut String, body: &str) {
     }
 }
 
-fn quote_string(value: &str) -> String {
+fn push_quoted(out: &mut String, value: &str) {
     use std::fmt::Write as _;
 
-    let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
         match ch {
@@ -122,17 +121,18 @@ fn quote_string(value: &str) -> String {
         }
     }
     out.push('"');
-    out
 }
 
-fn scalar_text(value: &Value) -> String {
+fn push_scalar(out: &mut String, value: &Value) {
     match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::String(value) => quote_string(value),
-        Value::Array(_) => "[]".to_string(),
-        Value::Object(_) => "{}".to_string(),
+        Value::Null => out.push_str("null"),
+        Value::Bool(value) => {
+            out.push_str(if *value { "true" } else { "false" });
+        }
+        Value::Number(value) => out.push_str(&value.to_string()),
+        Value::String(value) => push_quoted(out, value),
+        Value::Array(_) => out.push_str("[]"),
+        Value::Object(_) => out.push_str("{}"),
     }
 }
 
@@ -140,22 +140,22 @@ fn write_yaml_value(out: &mut String, value: &Value, indent: usize) {
     match value {
         Value::Array(items) if !items.is_empty() => {
             for item in items {
-                out.push_str(&" ".repeat(indent));
+                out.extend(std::iter::repeat_n(' ', indent));
                 out.push('-');
                 write_yaml_child(out, item, indent + 2);
             }
         }
         Value::Object(map) if !map.is_empty() => {
             for (key, item) in map {
-                out.push_str(&" ".repeat(indent));
-                out.push_str(&quote_string(key));
+                out.extend(std::iter::repeat_n(' ', indent));
+                push_quoted(out, key);
                 out.push(':');
                 write_yaml_child(out, item, indent + 2);
             }
         }
         _ => {
-            out.push_str(&" ".repeat(indent));
-            out.push_str(&scalar_text(value));
+            out.extend(std::iter::repeat_n(' ', indent));
+            push_scalar(out, value);
             out.push('\n');
         }
     }
@@ -172,7 +172,7 @@ fn write_yaml_child(out: &mut String, value: &Value, indent: usize) {
         write_yaml_value(out, value, indent);
     } else {
         out.push(' ');
-        out.push_str(&scalar_text(value));
+        push_scalar(out, value);
         out.push('\n');
     }
 }
@@ -385,8 +385,10 @@ fn resolve_scalar(text: &str, plain: bool) -> Result<Value, PidgesError> {
         _ => {}
     }
 
-    let lower = text.to_ascii_lowercase();
-    if matches!(lower.as_str(), ".inf" | "+.inf" | "-.inf" | ".nan") {
+    if [".inf", "+.inf", "-.inf", ".nan"]
+        .iter()
+        .any(|value| text.eq_ignore_ascii_case(value))
+    {
         return Err(PidgesError::invalid_data(format!(
             "non-finite YAML number {text:?} is not supported"
         )));
@@ -402,12 +404,10 @@ fn resolve_scalar(text: &str, plain: bool) -> Result<Value, PidgesError> {
 }
 
 fn split_sign(text: &str) -> (bool, &str) {
-    if let Some(rest) = text.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = text.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, text)
+    match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
     }
 }
 
@@ -447,25 +447,19 @@ fn parse_integer(text: &str) -> Result<Option<Value>, PidgesError> {
     let magnitude = u128::from_str_radix(digits, radix).map_err(|_| numeric_range_error(text))?;
 
     if negative {
-        let max_negative = u128::from(i64::MAX.unsigned_abs()) + 1;
-        if magnitude > max_negative {
-            return Err(numeric_range_error(text));
-        }
-        let value = i128::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
-        let value = i64::try_from(-value).map_err(|_| numeric_range_error(text))?;
+        let value = i128::try_from(magnitude)
+            .ok()
+            .and_then(|magnitude| i64::try_from(-magnitude).ok())
+            .ok_or_else(|| numeric_range_error(text))?;
         return Ok(Some(Value::Number(Number::from(value))));
     }
 
-    if magnitude > u128::from(u64::MAX) {
-        return Err(numeric_range_error(text));
-    }
-    if magnitude <= u128::from(i64::MAX.unsigned_abs()) {
-        let value = i64::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
-        Ok(Some(Value::Number(Number::from(value))))
-    } else {
-        let value = u64::try_from(magnitude).map_err(|_| numeric_range_error(text))?;
-        Ok(Some(Value::Number(Number::from(value))))
-    }
+    let number = i64::try_from(magnitude)
+        .ok()
+        .map(Number::from)
+        .or_else(|| u64::try_from(magnitude).ok().map(Number::from))
+        .ok_or_else(|| numeric_range_error(text))?;
+    Ok(Some(Value::Number(number)))
 }
 
 fn numeric_range_error(text: &str) -> PidgesError {
@@ -485,17 +479,11 @@ fn parse_float(text: &str) -> Result<Option<Value>, PidgesError> {
     let Ok(value) = text.parse::<f64>() else {
         return Ok(None);
     };
-    if !value.is_finite() {
-        return Err(PidgesError::invalid_data(format!(
-            "non-finite YAML number {text:?} is not supported"
-        )));
-    }
-    match Number::from_f64(value) {
-        Some(number) => Ok(Some(Value::Number(number))),
-        None => Err(PidgesError::invalid_data(format!(
-            "non-finite YAML number {text:?} is not supported"
-        ))),
-    }
+    Number::from_f64(value)
+        .map(|number| Some(Value::Number(number)))
+        .ok_or_else(|| {
+            PidgesError::invalid_data(format!("non-finite YAML number {text:?} is not supported"))
+        })
 }
 
 #[cfg(test)]
