@@ -31,6 +31,10 @@ repos:
     rev: e448c9d8157c882c76c152deecb4bdf5007a58b6 # frozen: v0.3.1
     hooks:
       - id: lint-commit-msg
+      - id: format-markdown
+      - id: lint-markdown
+        # The skill asset is an appendable fragment, not a standalone document.
+        exclude: ^\.agents/skills/pidges/assets/AGENTS\.md$
       - id: sh-scripts-are-posix
       - &check-pii
         id: check-pii
@@ -76,6 +80,20 @@ repos:
       - id: lowercase-adr-status
       - id: no-nygard-status-section
       - id: no-template-banner
+
+  # UK English spelling. Settings in typos.toml.
+  - repo: https://github.com/crate-ci/typos
+    rev: 276087d9a4f06398b3e04825487805e2d7375888 # frozen: v1.52.2
+    hooks:
+      - id: typos
+        args: [--force-exclude]
+
+  # Python rather than Docker, so a machine without Docker still gets it.
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: 745eface02aef23e168a8afb6b5737818efbea95 # frozen: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        args: [-x, --shell=sh, --severity=warning]
 
   # Staged changes only; CI scans the whole history instead. The allowlist
   # for the benchmark's synthetic memory key is in .gitleaks.toml.

@@ -14,9 +14,8 @@ Before you edit:
 - You may create a decision record as `proposed`, copying `docs/decisions/0000-template.md` rather
   than an existing record, and change a `proposed` one. **Accepting, rejecting, reopening
   (`accepted` to `proposed`), deprecating and deleting a record each need the owner's explicit
-  permission, asked for first; being told one was agreed or settled is not that permission.
-  Changing any word of an accepted record, a path included, means reopening it.** This is
-  absolute.
+  permission, asked for first; being told one was agreed or settled is not that permission. Changing
+  any word of an accepted record, a path included, means reopening it.** This is absolute.
 - On accepting, set `decision-makers` and `date`, then commit. Undo a rejected change to a reopened
   record by restoring its accepted version.
 - After creating or changing a record, run `sh tools/doc-kit-index-decisions.sh` to regenerate the
@@ -41,8 +40,9 @@ Before you edit:
 ## Before committing
 
 - Run `prek install` once after cloning, and `prek run --all-files` before committing. The hooks
-  check personal details, secrets, commit subjects, file hygiene, the map, decision records,
-  research notes and plan; CI repeats them and scans the whole history for secrets.
+  check personal details, secrets, commit subjects, Markdown, spelling, shell scripts, file hygiene,
+  the map, decision records, research notes and plan; CI repeats them and scans the whole history
+  for secrets.
 - Before publishing, run `prek run --stage manual check-pii-files --all-files` and
   `prek run --stage manual check-pii-history`.
 - Follow `docs/testing.md`'s "Running them" for the checks a change needs.

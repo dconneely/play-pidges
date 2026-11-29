@@ -65,12 +65,6 @@ jobs:
       - name: Scan the whole history for secrets
         run: gitleaks git --redact -v .
 
-      - name: Install ShellCheck
-        run: pipx install shellcheck-py==0.11.0.1
-
-      - name: Check the shell scripts
-        run: shellcheck tools/*.sh scripts/*.sh .github/scripts/*.sh
-
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -1,0 +1,20 @@
+# UK English spelling. Add an exemption only for a word the checker gets wrong: a proper name, a
+# target-language keyword or a short identifier. Do not add a broad rule that would hide a real
+# misspelling.
+[default]
+locale = "en-gb"
+# MCP method names, serde's trait and attribute names, and the SQL keyword are tool-defined.
+extend-ignore-words-re = [
+  "(?i)^(serialize|deserialize|serializer|deserializer|serializing|serialized|serialization|deserialization|initialize|initialized|initializing|initialization|materialized)$",
+]
+extend-ignore-identifiers-re = [
+  "(?i)^(serialize|deserialize|serializer|deserializer|serializing|serialized|serialization|deserialization|initialize|initialized|initializing|initialization)$",
+  "(?i)^CARGO_TERM_COLOR$",
+]
+extend-ignore-re = [
+  "(?i)CARGO_TERM_COLOR",
+]
+
+[files]
+# `tools/` is copied from doc-kit; the benchmark fixtures are data, not prose.
+extend-exclude = ["typos.toml", "tools/", "bench/"]

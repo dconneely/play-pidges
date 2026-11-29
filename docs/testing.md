@@ -4,21 +4,21 @@ The test strategy, and - the part that only lives here - what is deliberately **
 
 ## What is verified
 
-| Layer                | Where                          | What it owns                                                                                                                 |
-| -------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| Unit                 | `src/**` (inline `#[cfg(test)]`) | Name grammar, limits, front matter and the YAML subset, index SQL, Git helpers, time and slug behaviour                       |
-| Git integration      | `tests/git.rs`                 | Initialisation, import, commit messages and authors, history, recovery of dirty entries, fatal interrupted states, parent-repository isolation, inherited `GIT_*` variables, missing Git and concurrent Git writes |
-| MCP end to end       | `tests/mcp.rs`                 | The five-tool surface, create/update/full replace, create-only and compare-and-swap guards, supersession and lifecycle rejection, advisory duplicates, ranked and stemmed recall, filters, hierarchical tags, global scoping, character budgets, staleness, corrupt files, pagination, two-server sharing, index repair, v1 rejection, protocol negotiation and path rejection |
-| Concurrency          | `tests/concurrency.rs`         | Ten concurrent writer and reader processes, clean commits and no `SQLITE_BUSY` failures                                        |
-| Benchmark            | `examples/benchmark.rs`        | The automated gate below: ranking against `rg`, leakage, one-shot sufficiency, overlap advice, latency, zero Git spawns and rebuild time |
-| Documentation        | `prek` hooks (`.pre-commit-config.yaml`), local and CI | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
-| Hygiene              | `prek` hooks, `gitleaks`                    | Personal details and secrets are rejected on staged changes and commits; whitespace, YAML, TOML, line endings and large files are checked; CI scans the whole history for secrets |
-| Links                | `scripts/check-links.sh`                    | Every Markdown link, including relative paths and heading fragments, plus the cited external sources; scheduled in CI |
-| Platform matrix      | `.github/workflows/ci.yml`                  | The suite on Linux, macOS and Windows; formatting, Clippy, the documentation build, doc-kit hooks and shellcheck once on Linux   |
+| Layer           | Where                                                  | What it owns                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unit            | `src/**` (inline `#[cfg(test)]`)                       | Name grammar, limits, front matter and the YAML subset, index SQL, Git helpers, time and slug behaviour                                                                                                                                                                                                                                                                        |
+| Git integration | `tests/git.rs`                                         | Initialisation, import, commit messages and authors, history, recovery of dirty entries, fatal interrupted states, parent-repository isolation, inherited `GIT_*` variables, missing Git and concurrent Git writes                                                                                                                                                             |
+| MCP end to end  | `tests/mcp.rs`                                         | The five-tool surface, create/update/full replace, create-only and compare-and-swap guards, supersession and lifecycle rejection, advisory duplicates, ranked and stemmed recall, filters, hierarchical tags, global scoping, character budgets, staleness, corrupt files, pagination, two-server sharing, index repair, v1 rejection, protocol negotiation and path rejection |
+| Concurrency     | `tests/concurrency.rs`                                 | Ten concurrent writer and reader processes, clean commits and no `SQLITE_BUSY` failures                                                                                                                                                                                                                                                                                        |
+| Benchmark       | `examples/benchmark.rs`                                | The automated gate below: ranking against `rg`, leakage, one-shot sufficiency, overlap advice, latency, zero Git spawns and rebuild time                                                                                                                                                                                                                                       |
+| Documentation   | `prek` hooks (`.pre-commit-config.yaml`), local and CI | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries                                                                                                                                                                                                                          |
+| Hygiene         | `prek` hooks, `gitleaks`                               | Personal details and secrets are rejected; Markdown, spelling and shell scripts are checked; whitespace, YAML, TOML, line endings and large files are checked; CI scans the whole history for secrets                                                                                                                                                                          |
+| Links           | `scripts/check-links.sh`                               | Every Markdown link, including relative paths and heading fragments, plus the cited external sources; scheduled in CI                                                                                                                                                                                                                                                          |
+| Platform matrix | `.github/workflows/ci.yml`                             | The suite on Linux, macOS and Windows; formatting, Clippy, the documentation build, doc-kit hooks and shellcheck once on Linux                                                                                                                                                                                                                                                 |
 
-A new test belongs in the layer that owns the failure. A validation rule belongs in the unit tests; a
-failure that needs a real Git repository belongs in `tests/git.rs`; a failure that a client can see
-belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
+A new test belongs in the layer that owns the failure. A validation rule belongs in the unit tests;
+a failure that needs a real Git repository belongs in `tests/git.rs`; a failure that a client can
+see belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
 
 ## What is verified only approximately
 
@@ -26,23 +26,23 @@ belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
   usefulness, not a measure of it. A result on it does not prove that recall helps on a real
   repository.
 - **Latency is wall-clock p95 on one Windows machine**, with a release build. The harness warms the
-  vault files and one full rebuild before measuring so first-touch antivirus scanning is not counted.
-  Other machines and filesystems will differ.
-- **Overlap advice is measured on synthetic related and unrelated probes.** 100% Recall@3 and 0% false
-  positives on those probes do not guarantee real-world duplicate detection.
-- **The one-second scan cache is tested for local invalidation.** The window for another process or a
-  hand edit is a stated bound, not a precise measurement.
-- **Links are checked from GitHub's runner network.** A host can serve a page to a browser and refuse
-  the runner; a scheduled failure says the link needs investigation, not that it is dead.
+  vault files and one full rebuild before measuring so first-touch antivirus scanning is not
+  counted. Other machines and filesystems will differ.
+- **Overlap advice is measured on synthetic related and unrelated probes.** 100% Recall@3 and 0%
+  false positives on those probes do not guarantee real-world duplicate detection.
+- **The one-second scan cache is tested for local invalidation.** The window for another process or
+  a hand edit is a stated bound, not a precise measurement.
+- **Links are checked from GitHub's runner network.** A host can serve a page to a browser and
+  refuse the runner; a scheduled failure says the link needs investigation, not that it is dead.
 - **Personal-data detection is machine-derived.** `check-pii` compares against the committer's Git
   identity and OS, so CI skips it; Gitleaks covers secrets only. Run `check-pii-files` and
   `check-pii-history` by hand before publishing.
 
 ## What is deliberately not covered
 
-- **The 14-day dogfood period across at least two agent harnesses.** It cannot be automated, and it is
-  the final release gate. What would change the answer: a harness that can drive real agent sessions
-  and measure whether recall is called and useful.
+- **The 14-day dogfood period across at least two agent harnesses.** It cannot be automated, and it
+  is the final release gate. What would change the answer: a harness that can drive real agent
+  sessions and measure whether recall is called and useful.
 - **Platforms outside the CI matrix.** The suite runs on Linux, macOS and Windows. 32-bit targets,
   BSD, Cygwin and non-x86 architectures are untested; the risk is platform-specific path, lock and
   rename behaviour.
@@ -71,22 +71,20 @@ prek run --all-files
 prek run --stage manual check-pii-files --all-files
 prek run --stage manual check-pii-history
 gitleaks git --redact -v .
-shellcheck tools/*.sh scripts/*.sh .github/scripts/*.sh
 sh scripts/check-links.sh
 ```
 
 `prek install` wires the hooks into `.git/hooks` once per clone; `prek run --all-files` runs them
 over the whole repository. `check-pii-files` and `check-pii-history` are the whole-file and
 whole-history personal-data checks; run them before publishing. `.github/workflows/ci.yml` runs the
-formatting, Clippy, documentation, pre-commit hygiene and shellcheck steps once on Linux, and the
-suite on Linux, macOS and Windows, against every push to `main` and every pull request. CI runs the
-pre-commit hooks with `SKIP=check-pii,gitleaks` and scans the whole history with Gitleaks. The
-benchmark and the link check are not merge gates: the benchmark stays a local release gate, and
-`scripts/check-links.sh` runs daily in `.github/workflows/link-check.yml`, which installs a
-checksum-pinned `lychee`.
+formatting, Clippy, documentation and pre-commit hooks once on Linux, and the suite on Linux, macOS
+and Windows, against every push to `main` and every pull request. CI runs the pre-commit hooks with
+`SKIP=check-pii,gitleaks` and scans the whole history with Gitleaks. The benchmark and the link
+check are not merge gates: the benchmark stays a local release gate, and `scripts/check-links.sh`
+runs daily in `.github/workflows/link-check.yml`, which installs a checksum-pinned `lychee`.
 
-The benchmark reads the fixtures in `bench/` and writes only a temporary store. It prints the metrics
-below and exits non-zero if an automated criterion fails.
+The benchmark reads the fixtures in `bench/` and writes only a temporary store. It prints the
+metrics below and exits non-zero if an automated criterion fails.
 
 ## Benchmark gate
 
@@ -102,21 +100,21 @@ The corpus, queries and overlap probes live in `bench/`:
 The harness compares `pidges` with:
 
 - **naive `rg`** over the full vault, ranked by match count and path;
-- **disciplined `rg`**, using `rg --glob '!archive/**'` with superseded and deprecated records moved to
-  `archive/`;
+- **disciplined `rg`**, using `rg --glob '!archive/**'` with superseded and deprecated records moved
+  to `archive/`;
 - a **collection-scoped `rg`** baseline, reported as an extra.
 
 Gates:
 
-- at least **+20 percentage points R-Precision** over naive `rg`, with **0%** superseded or deprecated
-  leakage in default recall;
+- at least **+20 percentage points R-Precision** over naive `rg`, with **0%** superseded or
+  deprecated leakage in default recall;
 - at least **+10 percentage points R-Precision and Recall@5** over the disciplined folder;
 - **one-shot sufficiency:** at least 85% of queries answered within 2,000 characters without a
   follow-up `get`;
 - **overlap advice:** at least 80% Recall@3 on related probes and at most 15% false positives on
   unrelated probes;
-- **latency:** warm open under 50 ms; cached-burst and cold-cache recall under 15 ms p95 with zero Git
-  spawns; full rebuild under 300 ms;
+- **latency:** warm open under 50 ms; cached-burst and cold-cache recall under 15 ms p95 with zero
+  Git spawns; full rebuild under 300 ms;
 - **dogfood:** 14 days across at least two agent harnesses, with at least about 20 genuinely useful
   memories and evidence that recall is called.
 
