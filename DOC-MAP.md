@@ -159,7 +159,7 @@ says where its facts go meanwhile, so that an agent holding one does not invent 
 
 Before adding one, check it has a **distinct content, mutability and audience** from everything in
 the artefacts table. If it shares all three with an existing document, it is a section or a tag
-within that document. The checker warns about a shared triple.
+within that document. The doc-kit hook warns about a shared triple.
 
 The one exception is an **alias**: a file whose entire content points at another artefact, existing
 only because a tool or reader looks for that exact path, such as a module `README.md`. Mark it

@@ -32,12 +32,12 @@ evidence. All four latency checks currently fail.
 Use the benchmark to choose the field weights and the 90-day staleness threshold rather than the
 design-time guesses, and record the result in `docs/research/0001-does-pidges-beat-rg.md`.
 
-## Check the documentation structure in review or CI
+## Run the doc-kit hooks in CI
 
 **Type:** docs - **Importance:** medium - **Effort:** low
 
-Run `sh tools/doc-kit-check.sh` from the repository root when an artefact is added or removed, and
-wire it into review or CI if a suitable runner exists, so the map cannot silently drift.
+The doc-kit checks now run as pre-commit hooks through `prek`. Decide whether a CI runner should also
+run `prek run --all-files`, and add it if one exists, so the map cannot drift unnoticed.
 
 ## Reconsider history and `get(commit=...)` after the dogfood gate
 

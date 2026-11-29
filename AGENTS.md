@@ -21,5 +21,7 @@ Before you edit:
   record by restoring its accepted version.
 - After creating or changing a record, run `sh tools/doc-kit-index-decisions.sh` to regenerate the
   decisions index.
+- Run `prek install` once after cloning, and `prek run --all-files` before committing. The doc-kit
+  hooks check the map, decision records, research notes and plan.
 - Delete finished plan entries; don't mark them done.
 - Adding a document means updating `DOC-MAP.md` in the same commit.

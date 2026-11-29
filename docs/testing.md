@@ -11,7 +11,7 @@ The test strategy, and - the part that only lives here - what is deliberately **
 | MCP end to end       | `tests/mcp.rs`                 | The five-tool surface, create/update/full replace, create-only and compare-and-swap guards, supersession and lifecycle rejection, advisory duplicates, ranked and stemmed recall, filters, hierarchical tags, global scoping, character budgets, staleness, corrupt files, pagination, two-server sharing, index repair, v1 rejection, protocol negotiation and path rejection |
 | Concurrency          | `tests/concurrency.rs`         | Ten concurrent writer and reader processes, clean commits and no `SQLITE_BUSY` failures                                        |
 | Benchmark            | `examples/benchmark.rs`        | The automated gate below: ranking against `rg`, leakage, one-shot sufficiency, overlap advice, latency, zero Git spawns and rebuild time |
-| Documentation        | `tools/doc-kit-check.sh`       | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
+| Documentation        | `prek` hooks (`.pre-commit-config.yaml`) | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
 
 A new test belongs in the layer that owns the failure. A validation rule belongs in the unit tests; a
 failure that needs a real Git repository belongs in `tests/git.rs`; a failure that a client can see
@@ -52,8 +52,12 @@ belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo run --release --example benchmark
-sh tools/doc-kit-check.sh
+prek install
+prek run --all-files
 ```
+
+`prek install` wires the hooks into `.git/hooks` once per clone; `prek run --all-files` runs them
+over the whole repository.
 
 The benchmark reads the fixtures in `bench/` and writes only a temporary store. It prints the metrics
 below and exits non-zero if an automated criterion fails.

@@ -1,0 +1,9 @@
+# doc-kit's checks, run as pre-commit hooks instead of a copied checker.
+repos:
+  - repo: https://github.com/dconneely/doc-kit
+    rev: a07f55d04547967247a67b8bd2d4328066ff5305 # frozen: v0.14.1
+    hooks:
+      - id: doc-kit-check
+      - id: lowercase-adr-status
+      - id: no-nygard-status-section
+      - id: no-template-banner
