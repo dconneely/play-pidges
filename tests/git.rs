@@ -577,6 +577,23 @@ fn recovery_skips_symlinks_and_unrelated_staged_files() {
 }
 
 #[test]
+fn git_commands_work_from_a_worktree_subdirectory() {
+    if skip_if_no_git() {
+        return;
+    }
+    let (_dir, store) = temp_store();
+    {
+        let mut server = Server::start_git(&store);
+        server.call("put", put_args("seed", "Seed"));
+    }
+    let subdirectory = store.join("kb").join("java");
+    assert!(subdirectory.is_dir());
+    let mut server = Server::start_git_in(&store, &subdirectory);
+    server.call("put", put_args("nested", "Nested working directory"));
+    assert!(git(&store.join("kb"), &["log", "--format=%s"]).contains("pidges: put kb/java/nested"));
+}
+
+#[test]
 fn failed_commit_is_reported_and_recovered() {
     if skip_if_no_git() {
         return;

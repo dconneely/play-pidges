@@ -825,6 +825,14 @@ impl Store {
                 let Some(path) = Self::find_message_file(&directory, &id)? else {
                     return Ok(DeleteResult { deleted: false });
                 };
+                let expired = matches!(
+                    Self::parse_message_file(&path, root, &name, Utc::now()),
+                    Ok(None)
+                );
+                if expired {
+                    let _ = remove_if_exists(&path);
+                    return Ok(DeleteResult { deleted: false });
+                }
                 if let Some(expected) = expected_revision {
                     match Self::file_revision(&path)? {
                         Some(actual) if actual == expected => {}
@@ -836,10 +844,8 @@ impl Store {
                         None => return Ok(DeleteResult { deleted: false }),
                     }
                 }
-                let active = Self::parse_message_file(&path, root, &name, Utc::now())?.is_some();
-                let deleted = remove_if_exists(&path)?;
                 Ok(DeleteResult {
-                    deleted: active && deleted,
+                    deleted: remove_if_exists(&path)?,
                 })
             }
             names::Reference::Knowledge { name, key } => {

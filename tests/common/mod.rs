@@ -28,6 +28,15 @@ impl Server {
     }
 
     fn spawn_with(store: &Path, extra_args: &[&str], environment: &[(&str, &str)]) -> Self {
+        Self::spawn_with_dir(store, extra_args, environment, None)
+    }
+
+    fn spawn_with_dir(
+        store: &Path,
+        extra_args: &[&str],
+        environment: &[(&str, &str)],
+        current_dir: Option<&Path>,
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pidges"));
         command
             .arg("--store")
@@ -36,6 +45,9 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(directory) = current_dir {
+            command.current_dir(directory);
+        }
         for (key, value) in environment {
             command.env(key, value);
         }
@@ -60,6 +72,13 @@ impl Server {
 
     pub fn start_git(store: &Path) -> Self {
         let mut server = Self::spawn_git(store);
+        server.initialize("2025-06-18");
+        server.notify("notifications/initialized", json!({}));
+        server
+    }
+
+    pub fn start_git_in(store: &Path, current_dir: &Path) -> Self {
+        let mut server = Self::spawn_with_dir(store, &[], &[], Some(current_dir));
         server.initialize("2025-06-18");
         server.notify("notifications/initialized", json!({}));
         server

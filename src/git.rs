@@ -108,6 +108,7 @@ impl GitKb {
     fn command(&self) -> Command {
         let mut command = base_env_command();
         command
+            .current_dir(&self.worktree)
             .arg("--git-dir")
             .arg(&self.git_dir)
             .arg("--work-tree")

@@ -78,4 +78,6 @@ state.
 - Reject duplicate in-flight wait request IDs and clean up duplicate-path watches.
 - Reject `null` for `delete.expected_revision`, and return `deleted: false` for expired messages.
 - Reject case-insensitive destination directory collisions on write.
+- Run Git commands from the worktree root so a subdirectory working directory cannot alter pathspecs.
+- Allow corrupt stream messages to be deleted while still returning `deleted: false` for expired ones.
 - Release the KB OS lock before the in-process mutex, and remove the final retry sleep.

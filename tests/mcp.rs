@@ -1106,7 +1106,13 @@ fn deleting_an_expired_message_returns_false() {
         content.replace(&old, "expires_at: \"2000-01-01T00:00:00.000Z\""),
     )
     .unwrap();
-    let deleted = server.call("delete", json!({ "ref": message["ref"] }));
+    let deleted = server.call(
+        "delete",
+        json!({
+            "ref": message["ref"],
+            "expected_revision": "0".repeat(64)
+        }),
+    );
     assert_eq!(deleted["deleted"], false);
     assert!(!path.exists(), "expired file should still be cleaned up");
 }
@@ -1763,6 +1769,9 @@ fn strict_front_matter_and_corruption() {
     );
     let error = server.call_error("get", json!({ "ref": format!("ch/strict/{bad_id}") }));
     assert_eq!(error_code(&error), "yaml_error");
+    let deleted = server.call("delete", json!({ "ref": format!("ch/strict/{bad_id}") }));
+    assert_eq!(deleted["deleted"], true);
+    assert!(!bad_path.exists());
 }
 
 #[test]
