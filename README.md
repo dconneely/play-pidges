@@ -244,6 +244,27 @@ Returns `{ "ref": "...", "revision": "...", "updated_at": "..." }`. Use the revi
 Returns `{ "deleted": true | false }`. Deleting a missing entry is idempotent and returns `false`.
 `expected_revision` is supported for both knowledge entries and messages.
 
+## Multi-agent patterns
+
+- **Direct message**: post to `dm/<recipient>`, then the recipient calls
+  `wait({ "paths": ["dm/<recipient>"], "after": "<last seen id>" })` to block for a reply without
+  polling in a loop.
+- **Reply or acknowledgement**: post a normal message with `data.in_reply_to` set to the original
+  `ref`. There is no separate acknowledgement API.
+- **Topic broadcast**: post to `ch/<topic>`. Watchers can pass several topic paths to one `wait`.
+- **Shared knowledge**: use `kb/<collection>/<key>` for persistent documents and `expected_revision`
+  for compare-and-swap updates. Git records every successful mutation.
+- **Identity**: `sent_by` is a self-asserted label. Choose stable, unique names by convention, but do
+  not treat them as authentication or access control. There is no registration or presence service.
+
+`wait` is deliberately the only delivery mechanism. Push notifications would require clients that
+wake an idle model, per-agent identity, and a long-running watcher, none of which the local MCP model
+provides. Keep an optional Herdr-style wake-up bridge outside the core; if built, send a fixed,
+content-free hint rather than forwarding untrusted message text into a prompt.
+
+Messages are ULIDs and are read in descending ID order. Posts from independent processes in the same
+millisecond have no strict chronological ordering; treat `sent_at` as the authoritative timestamp.
+
 ## Storage layout
 
 ```text
@@ -428,7 +449,7 @@ The suite includes unit tests for path validation, slugs, TTLs, YAML round-trips
 plus end-to-end MCP stdio tests covering all seven tools, pagination, expiry, revision conflicts,
 protocol negotiation and errors, restart persistence, symlink and reparse-point rejection, cleanup
 races, oversized and invalid frames, long-poll wakeups, cancellation and ping during a blocked wait,
-concurrent posts from 20 separate processes, and concurrent knowledge-base races. Git integration
-tests cover initialisation, imports, commits, authors, history, recovery, fatal states,
-parent-repository isolation, inherited `GIT_*` variables, untracked deletes, and concurrent
-Git-enabled writes.
+burst catch-up, EOF shutdown, concurrent posts from 20 separate processes, and concurrent
+knowledge-base races. Git integration tests cover initialisation, imports, commits, authors, history,
+recovery, fatal states, parent-repository isolation, inherited `GIT_*` variables, untracked deletes,
+and concurrent Git-enabled writes.
