@@ -1,0 +1,13 @@
+# Gitleaks reads this from the repository root, for the pre-commit hook and
+# CI's history scan alike. The default rules, plus the false positives.
+[extend]
+useDefault = true
+
+# generic-api-key reads the benchmark corpus's synthetic memory key as a
+# credential. Matched by line content, not line number, which shifts.
+[[allowlists]]
+description = "Synthetic memory key in the benchmark corpus"
+condition = "AND"
+paths = ['''(^|/)bench/corpus\.jsonl$''']
+regexTarget = "line"
+regexes = ['''"key": "mcp-stdio-max-frame-2mib"''']

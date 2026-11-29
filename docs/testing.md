@@ -12,6 +12,7 @@ The test strategy, and - the part that only lives here - what is deliberately **
 | Concurrency          | `tests/concurrency.rs`         | Ten concurrent writer and reader processes, clean commits and no `SQLITE_BUSY` failures                                        |
 | Benchmark            | `examples/benchmark.rs`        | The automated gate below: ranking against `rg`, leakage, one-shot sufficiency, overlap advice, latency, zero Git spawns and rebuild time |
 | Documentation        | `prek` hooks (`.pre-commit-config.yaml`), local and CI | The map names every documentation file and every named artefact exists; decision records are numbered and statused; the plan has no completed entries |
+| Hygiene              | `prek` hooks, `gitleaks`                    | Personal details and secrets are rejected on staged changes and commits; whitespace, YAML, TOML, line endings and large files are checked; CI scans the whole history for secrets |
 | Links                | `scripts/check-links.sh`                    | Every Markdown link, including relative paths and heading fragments, plus the cited external sources; scheduled in CI |
 | Platform matrix      | `.github/workflows/ci.yml`                  | The suite on Linux, macOS and Windows; formatting, Clippy, the documentation build, doc-kit hooks and shellcheck once on Linux   |
 
@@ -33,6 +34,9 @@ belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
   hand edit is a stated bound, not a precise measurement.
 - **Links are checked from GitHub's runner network.** A host can serve a page to a browser and refuse
   the runner; a scheduled failure says the link needs investigation, not that it is dead.
+- **Personal-data detection is machine-derived.** `check-pii` compares against the committer's Git
+  identity and OS, so CI skips it; Gitleaks covers secrets only. Run `check-pii-files` and
+  `check-pii-history` by hand before publishing.
 
 ## What is deliberately not covered
 
@@ -64,16 +68,22 @@ RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --workspace --locked
 cargo run --release --example benchmark
 prek install
 prek run --all-files
-shellcheck tools/*.sh
+prek run --stage manual check-pii-files --all-files
+prek run --stage manual check-pii-history
+gitleaks git --redact -v .
+shellcheck tools/*.sh scripts/*.sh .github/scripts/*.sh
 sh scripts/check-links.sh
 ```
 
 `prek install` wires the hooks into `.git/hooks` once per clone; `prek run --all-files` runs them
-over the whole repository. `.github/workflows/ci.yml` runs the formatting, Clippy, documentation,
-doc-kit hook and shellcheck steps once on Linux, and the suite on Linux, macOS and Windows, against
-every push to `main` and every pull request. The benchmark and the link check are not merge gates:
-the benchmark stays a local release gate, and `scripts/check-links.sh` runs daily in
-`.github/workflows/link-check.yml`, which installs a checksum-pinned `lychee`.
+over the whole repository. `check-pii-files` and `check-pii-history` are the whole-file and
+whole-history personal-data checks; run them before publishing. `.github/workflows/ci.yml` runs the
+formatting, Clippy, documentation, pre-commit hygiene and shellcheck steps once on Linux, and the
+suite on Linux, macOS and Windows, against every push to `main` and every pull request. CI runs the
+pre-commit hooks with `SKIP=check-pii,gitleaks` and scans the whole history with Gitleaks. The
+benchmark and the link check are not merge gates: the benchmark stays a local release gate, and
+`scripts/check-links.sh` runs daily in `.github/workflows/link-check.yml`, which installs a
+checksum-pinned `lychee`.
 
 The benchmark reads the fixtures in `bench/` and writes only a temporary store. It prints the metrics
 below and exits non-zero if an automated criterion fails.

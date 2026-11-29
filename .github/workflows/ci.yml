@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Format, lint and documentation
+    name: Format, lint and hygiene
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -27,7 +27,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history, for the Gitleaks scan below
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Install lint tools
+        run: |
+          sh .github/scripts/install-lint-tools.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust tools
         run: |
@@ -46,17 +53,23 @@ jobs:
         run: cargo doc --no-deps --workspace --locked
 
       # The same hooks as the local pre-commit config, so a commit made without them is still
-      # checked. The pinned prek matches the version used locally.
-      - name: Check documentation structure
+      # checked. check-pii derives its patterns from the committer's machine, and gitleaks scans
+      # staged changes here, so both are skipped; the whole history is scanned next.
+      - name: Run the pre-commit hooks
+        env:
+          SKIP: check-pii,gitleaks
         run: |
           pipx install prek==0.5.10
           prek run --all-files --show-diff-on-failure
+
+      - name: Scan the whole history for secrets
+        run: gitleaks git --redact -v .
 
       - name: Install ShellCheck
         run: pipx install shellcheck-py==0.11.0.1
 
       - name: Check the shell scripts
-        run: shellcheck tools/*.sh
+        run: shellcheck tools/*.sh scripts/*.sh .github/scripts/*.sh
 
   test:
     name: Test (${{ matrix.os }})

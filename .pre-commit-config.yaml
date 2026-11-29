@@ -1,5 +1,74 @@
-# doc-kit's checks, run as pre-commit hooks instead of a copied checker.
+# `prek install` sets up the pre-commit and commit-msg hooks.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
 repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      # Checks only: no .gitattributes decides each file's line endings here
+      - id: mixed-line-ending
+        args: [--fix=no]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+        # Rust inner attributes start #![, which the hook reads as a shebang.
+        exclude: \.rs$
+      - id: detect-private-key
+
+  # The owner's shared hooks. check-pii derives its patterns from the
+  # committer's Git config and OS, so CI skips it and scans Gitleaks' full
+  # history instead. check-pii-files and check-pii-history are manual; run
+  # them before publishing. The skips allow only the lines where a platform
+  # path placeholder, a functional Git address or the owner's project handle
+  # must appear.
+  - repo: https://github.com/dconneely/hooks
+    rev: e448c9d8157c882c76c152deecb4bdf5007a58b6 # frozen: v0.3.1
+    hooks:
+      - id: lint-commit-msg
+      - id: sh-scripts-are-posix
+      - &check-pii
+        id: check-pii
+        args: &pii-skips
+          - --skip-line
+          - 'README\.md:local/share/pidges'
+          - --skip-line
+          # The old v1 README documented the synthetic commit identity and a
+          # Windows placeholder.
+          - 'README\.md:recovery commits use'
+          - --skip-line
+          - 'README\.md:Users.*you.*AppData.*pidges'
+          - --skip-line
+          # The earlier wording of this file's own placeholders.
+          - 'AGENTS\.md:Use placeholders such as'
+          - --skip-line
+          - 'AGENTS\.md:functional addresses such as'
+          - --skip-line
+          # The earlier wording of this file's functional-address example.
+          - 'AGENTS\.md:^[[:blank:]]*`pidges'
+          - --skip-line
+          - '\.agents/skills/pidges/references/setup\.md:Users.*<you>'
+          - --skip-line
+          - 'src/git\.rs:GIT_(AUTHOR|COMMITTER)_EMAIL'
+          - --skip-line
+          - '\.github/CODEOWNERS:@[a-z]+'
+          - --skip-line
+          - 'bench/corpus\.jsonl:ghcr\.io/[a-z]+/'
+          - --skip-line
+          - 'docs/decisions/[^/]+\.md:github\.com/[a-z]+/doc-kit([^a-z-]|$)'
+      - <<: *check-pii
+        id: check-pii-msg
+      - <<: *check-pii
+        id: check-pii-files
+      - <<: *check-pii
+        id: check-pii-history
+
+  # doc-kit's checks, pinned to the release the decision record names.
   - repo: https://github.com/dconneely/doc-kit
     rev: a07f55d04547967247a67b8bd2d4328066ff5305 # frozen: v0.14.1
     hooks:
@@ -7,3 +76,13 @@ repos:
       - id: lowercase-adr-status
       - id: no-nygard-status-section
       - id: no-template-banner
+
+  # Staged changes only; CI scans the whole history instead. The allowlist
+  # for the benchmark's synthetic memory key is in .gitleaks.toml.
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: Gitleaks (secret scanning)
+        language: system
+        entry: gitleaks git --pre-commit --staged --redact -v
+        pass_filenames: false
