@@ -1,13 +1,14 @@
 # pidges
 
 A local, Git-versioned memory vault that several coding agents share through the
-[Model Context Protocol](https://modelcontextprotocol.io/). It runs over stdio and is launched by each
-MCP client, so there is no daemon, account or remote service.
+[Model Context Protocol](https://modelcontextprotocol.io/). It runs over stdio and is launched by
+each MCP client, so there is no daemon, account or remote service.
 
 > Release candidate `2.0.0-rc.1`. The automated benchmark passes the ranking, leakage, one-shot and
 > overlap criteria but fails all four latency checks, and the 14-day dogfood period is outstanding.
 > Per the release gate, v2 is not declared shipped. See the
-> [benchmark finding](docs/research/0001-does-pidges-beat-rg.md) and the [plan](docs/plan/README.md).
+> [benchmark finding](docs/research/0001-does-pidges-beat-rg.md) and the
+> [plan](docs/plan/README.md).
 
 It gives agents one memory instead of one per harness:
 
@@ -24,8 +25,8 @@ store secrets or credentials.
 cargo build --release
 ```
 
-The binary is `target/release/pidges` (`pidges.exe` on Windows). Git is required. The default store is
-the platform local data directory joined with `pidges`; use `--store` or `PIDGES_STORE` to choose
+The binary is `target/release/pidges` (`pidges.exe` on Windows). Git is required. The default store
+is the platform local data directory joined with `pidges`; use `--store` or `PIDGES_STORE` to choose
 another. Every MCP client that should share memory must use the same store directory.
 
 For per-client registration, verification and troubleshooting, see the portable skill's
@@ -46,9 +47,9 @@ A minimal client configuration:
 }
 ```
 
-Ask the agent to call `remember` for a durable fact and `recall` before a task. The repository ships a
-portable agent skill at [`.agents/skills/pidges`](.agents/skills/pidges) that tells agents when to use
-the tools and how to write high-signal memories. It does not install itself; copy it to a global
+Ask the agent to call `remember` for a durable fact and `recall` before a task. The repository ships
+a portable agent skill at [`.agents/skills/pidges`](.agents/skills/pidges) that tells agents when to
+use the tools and how to write high-signal memories. It does not install itself; copy it to a global
 skills directory to use it from every project.
 
 The tool contract, memory model, storage, limits, errors and security model are in the

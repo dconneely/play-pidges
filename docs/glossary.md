@@ -13,8 +13,8 @@ Definitions live here once. Every other document links rather than re-defining.
 **Memory** - one durable Markdown document at `<collection>/<key>`, holding a subject, a kind, a
 status, optional tags and sources, and a body. The unit of knowledge the vault stores.
 
-**Memory record** - the validated front matter and body of one memory, as returned by `get`. Includes
-superseded and deprecated records.
+**Memory record** - the validated front matter and body of one memory, as returned by `get`.
+Includes superseded and deprecated records.
 
 **Collection** - a flat namespace for memories. `global` is machine-wide; `repo-<name>` is
 repository-specific; `topic-<name>` is a cross-repository topic. Collections do not nest.
@@ -42,19 +42,19 @@ workaround).
 **Supersession** - replacing a memory atomically: the new memory is written and the predecessor is
 marked `superseded` in one Git commit.
 
-**Tag** - a hierarchical lowercase label such as `topic/git/pathspec`. A requested tag matches itself
-and its descendants. A lightweight taxonomy, not an ontology.
+**Tag** - a hierarchical lowercase label such as `topic/git/pathspec`. A requested tag matches
+itself and its descendants. A lightweight taxonomy, not an ontology.
 
-**Stale** - a `fact` or `gotcha` not updated for 90 days. A warning returned with the memory, never a
-filter. Decisions do not decay.
+**Stale** - a `fact` or `gotcha` not updated for 90 days. A warning returned with the memory, never
+a filter. Decisions do not decay.
 
 **Store** - the directory holding the vault, the mutation lock and the disposable index. Selected by
 `--store` or `PIDGES_STORE`.
 
 **Vault** - the Git worktree of Markdown memories at `<store>/vault`. Canonical truth lives here.
 
-**Index** - the disposable SQLite FTS5 view at `<store>/.index.sqlite`. Derived, rebuildable and never
-a source of truth.
+**Index** - the disposable SQLite FTS5 view at `<store>/.index.sqlite`. Derived, rebuildable and
+never a source of truth.
 
 **Canonical truth** - the Markdown memories plus their Git history. The index is not part of it.
 
@@ -67,11 +67,11 @@ a source of truth.
 **Control plane** - live coordination: prompting, wake-ups, pane and agent identity, approvals and
 orchestration. Herdr owns it.
 
-**Data plane** - durable memory across sessions and clients. `pidges` owns it; it does not coordinate
-live agents.
+**Data plane** - durable memory across sessions and clients. `pidges` owns it; it does not
+coordinate live agents.
 
-**Benchmark gate** - the automated ranking, leakage, one-shot, overlap and latency criteria a release
-must pass. Defined in [`testing.md`](testing.md).
+**Benchmark gate** - the automated ranking, leakage, one-shot, overlap and latency criteria a
+release must pass. Defined in [`testing.md`](testing.md).
 
 **Dogfood gate** - the 14-day period of real use across at least two agent harnesses that no
 automated test can replace.

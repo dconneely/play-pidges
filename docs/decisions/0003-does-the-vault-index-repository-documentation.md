@@ -11,8 +11,8 @@ decision-makers:
 Indexing repository documentation and decision records alongside memories would give a new vault
 Day-1 value before any memories accumulate. A red-team review rejected it for v2.0: Git branch
 switching silently changes which drafts are indexed; large README and CHANGELOG files dilute ranked
-memory recall; indexing third-party Markdown creates a cross-repository prompt-injection surface; the
-feature competes with `rg` and IDE search, which also cover source and configuration files; and
+memory recall; indexing third-party Markdown creates a cross-repository prompt-injection surface;
+the feature competes with `rg` and IDE search, which also cover source and configuration files; and
 heading-chunking heuristics are a maintenance trap.
 
 The question is not whether repository documents are useful. It is whether this service should index
@@ -41,5 +41,5 @@ indexing.
 - Good, because `rg` and the editor remain the search tools for source and configuration files.
 - Bad, because an empty vault has no value until memories accumulate, which makes adoption harder.
 - Bad, because a user who expects document search must be told it is out of scope.
-- Neutral: the feature is deferred, not forbidden; it returns only if users report that an empty vault
-  is why they do not adopt.
+- Neutral: the feature is deferred, not forbidden; it returns only if users report that an empty
+  vault is why they do not adopt.

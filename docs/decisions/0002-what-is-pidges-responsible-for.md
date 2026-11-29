@@ -10,12 +10,12 @@ decision-makers:
 
 `pidges` began as a messaging and knowledge-base server. The v2 redesign asks what one local service
 should own for agents that already run inside a harness. Herdr already owns live coordination:
-prompting, wake-ups, pane and agent identity, approvals and orchestration. The risk is a service that
-grows into a second control plane, a task board, a document search engine and a graph database at
-once, and does none of them well.
+prompting, wake-ups, pane and agent identity, approvals and orchestration. The risk is a service
+that grows into a second control plane, a task board, a document search engine and a graph database
+at once, and does none of them well.
 
-What was not known when the redesign started: whether agents would call a memory tool often enough to
-make a vault worth running. That question belongs to the dogfood gate, not to this record.
+What was not known when the redesign started: whether agents would call a memory tool often enough
+to make a vault worth running. That question belongs to the dogfood gate, not to this record.
 
 ## Considered Options
 
@@ -27,9 +27,9 @@ make a vault worth running. That question belongs to the dogfood gate, not to th
 
 ## Decision Outcome
 
-Chosen option: "A shared memory vault and data plane", because durable cross-session memory is the gap
-Herdr does not fill, and the other options need a different storage model, a different identity model,
-or both.
+Chosen option: "A shared memory vault and data plane", because durable cross-session memory is the
+gap Herdr does not fill, and the other options need a different storage model, a different identity
+model, or both.
 
 The messaging and task options need live identity and orchestration that Herdr owns. The
 document-search option competes with `rg` and needs branch-aware indexing. The graph option needs a

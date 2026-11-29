@@ -135,8 +135,8 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
 Copy-Item $source "$env:USERPROFILE\.claude\skills\pidges" -Recurse -Force
 ```
 
-OpenCode can also use `~/.config/opencode/skills/pidges`. The `~/.agents/skills` compatibility path is
-usually enough.
+OpenCode can also use `~/.config/opencode/skills/pidges`. The `~/.agents/skills` compatibility path
+is usually enough.
 
 ## 4. Add the global instruction
 

@@ -9,14 +9,14 @@ decision-makers:
 ## Context and Problem Statement
 
 `pidges` is currently spawned by each MCP client and speaks stdio. The store and index are local
-files. Another machine cannot connect to that process or read the store unless it has separate access
-to the same files, and pointing a second machine at the store over SMB or NFS is not supported: SQLite
-WAL, Git index locks, advisory file locks, rename semantics, mtimes and case handling are not reliable
-enough across network filesystems.
+files. Another machine cannot connect to that process or read the store unless it has separate
+access to the same files, and pointing a second machine at the store over SMB or NFS is not
+supported: SQLite WAL, Git index locks, advisory file locks, rename semantics, mtimes and case
+handling are not reliable enough across network filesystems.
 
 A network MCP server would let one process serve clients on other machines. It would also add TLS,
-authentication, per-agent identity, authorisation, audit, retention and a larger operational surface.
-The question is whether that belongs in v2 now, later, or never.
+authentication, per-agent identity, authorisation, audit, retention and a larger operational
+surface. The question is whether that belongs in v2 now, later, or never.
 
 ## Considered Options
 
@@ -27,8 +27,8 @@ The question is whether that belongs in v2 now, later, or never.
 
 ## Decision Outcome
 
-Chosen option: "Local stdio only for now", because cross-machine demand has not been demonstrated and
-the local store is the only deployment whose locking and durability are understood.
+Chosen option: "Local stdio only for now", because cross-machine demand has not been demonstrated
+and the local store is the only deployment whose locking and durability are understood.
 
 If cross-machine demand becomes real, the first step is read-only Streamable HTTP behind TLS and an
 authenticating reverse proxy, with the store on the server's local disk. Writes wait for per-agent

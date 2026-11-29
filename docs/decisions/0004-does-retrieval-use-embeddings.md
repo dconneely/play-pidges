@@ -14,8 +14,8 @@ relevant memory. Embeddings would improve paraphrase recall, but they require a 
 daemon, add tens to hundreds of megabytes of packaging, slow process startup, and introduce opaque
 ranking that is hard to explain or tune.
 
-The question is whether the project adds that cost before the lexical baseline has been shown to miss
-real queries.
+The question is whether the project adds that cost before the lexical baseline has been shown to
+miss real queries.
 
 ## Considered Options
 

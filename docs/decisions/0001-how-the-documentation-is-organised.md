@@ -17,8 +17,7 @@ agent sessions work in the repository; each is a new reader that inherits the re
 having seen it made. Nothing says where a new fact belongs, and the same fact has several homes.
 
 The structure comes from doc-kit at v0.14.1. Its decision records, which give the reasons for each
-rule, are at
-`https://github.com/dconneely/doc-kit/tree/v0.14.1/docs/decisions`.
+rule, are at `https://github.com/dconneely/doc-kit/tree/v0.14.1/docs/decisions`.
 
 ## Considered Options
 

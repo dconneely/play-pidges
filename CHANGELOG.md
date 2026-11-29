@@ -30,12 +30,12 @@ migration path and no existing-user compatibility layer: v2 requires a fresh sto
 - Hierarchical lowercase tags such as `topic/git` and `topic/git/pathspec`, with a requested tag
   matching itself and its descendants. Tag filters use an indexed SQLite `memory_tags` table rather
   than scanning a delimited text column.
-- Flat `global`, `repo-<name>` and `topic-<name>` collections, with `global` included by default when
-  querying another collection.
-- Ranked recall over SQLite FTS5 exact and Porter-stemmed tokens, with hard collection, kind, tag and
-  status filters; snippets, citations and a `max_chars` context budget instead of raw bodies.
-- All-terms-first multi-word retrieval with any-term fallback, plus a one-second stat-scan cache that
-  local mutations invalidate immediately.
+- Flat `global`, `repo-<name>` and `topic-<name>` collections, with `global` included by default
+  when querying another collection.
+- Ranked recall over SQLite FTS5 exact and Porter-stemmed tokens, with hard collection, kind, tag
+  and status filters; snippets, citations and a `max_chars` context budget instead of raw bodies.
+- All-terms-first multi-word retrieval with any-term fallback, plus a one-second stat-scan cache
+  that local mutations invalidate immediately.
 - Atomic supersession: the new memory and the superseded predecessor are written in one Git commit,
   with optional compare-and-swap guards on both the new memory and the target.
 - Advisory near-duplicate discovery (`similar_entries`) without automatic merging or rejection.
@@ -47,8 +47,9 @@ migration path and no existing-user compatibility layer: v2 requires a fresh sto
 - Cross-process mutation lock at `<store>/.vault.lock`, atomic publication, Git recovery of
   uncommitted memory files, and interrupted-state detection.
 - Startup import of existing valid memory files.
-- New end-to-end tests for the five-tool surface, lifecycle, supersession, ranking, filters, scoping,
-  budgets, staleness, corrupt files, pagination, index repair, two-server sharing and Git recovery.
+- New end-to-end tests for the five-tool surface, lifecycle, supersession, ranking, filters,
+  scoping, budgets, staleness, corrupt files, pagination, index repair, two-server sharing and Git
+  recovery.
 - Deterministic benchmark harness in `examples/benchmark.rs` with 200-memory and 40-query fixtures,
   naive and disciplined `rg` baselines, R-Precision and Recall@5 gates, overlap advice, and latency
   checks over 1,000 records.
@@ -58,8 +59,8 @@ migration path and no existing-user compatibility layer: v2 requires a fresh sto
 
 ### Changed
 
-- `pidges` is now explicitly a durable memory and data plane; live coordination remains with a harness
-  such as Herdr.
+- `pidges` is now explicitly a durable memory and data plane; live coordination remains with a
+  harness such as Herdr.
 - Git is required. The `--no-git` flag and `PIDGES_NO_GIT` environment variable are removed.
 - The v1 knowledge base and message store are rejected at startup with a compatibility error.
 - The README, server instructions and tool descriptions describe memory-vault use rather than
@@ -76,14 +77,14 @@ migration path and no existing-user compatibility layer: v2 requires a fresh sto
 - Memory content is documented as untrusted input; recalled snippets may contain prompt injection.
 - `updated_by` is self-asserted and never used for authorisation.
 - The store rejects traversal, symlinks, Windows reparse points and case-colliding collection paths.
-- The README documents that Git history and the SQLite index retain content and that secrets must not
-  be stored.
+- The README documents that Git history and the SQLite index retain content and that secrets must
+  not be stored.
 
 ## 0.1.0 - 2026-11-28
 
-Initial local release. Git-backed history for the `kb` tree is enabled by default. The knowledge-base
-lock lives at `<store>/.kb.lock`, outside `kb/`, so the repository working tree does not contain lock
-state.
+Initial local release. Git-backed history for the `kb` tree is enabled by default. The
+knowledge-base lock lives at `<store>/.kb.lock`, outside `kb/`, so the repository working tree does
+not contain lock state.
 
 ### Added
 
@@ -100,16 +101,16 @@ state.
 - Compare-and-swap `put` via `expected_revision` (omit for unconditional, `null` for create-only, or
   supply a revision), plus revision-guarded deletes.
 - Markdown storage with strict YAML 1.2-compatible front matter: JSON-compatible values only,
-  duplicate keys and aliases/anchors/tags rejected, non-finite numbers rejected, and ambiguous strings
-  and control characters escaped.
+  duplicate keys and aliases/anchors/tags rejected, non-finite numbers rejected, and ambiguous
+  strings and control characters escaped.
 - Atomic message publication that never overwrites an existing message: `MoveFileExW` without
   replacement plus write-through on Windows, hard-link publication on Unix.
 - Cross-process knowledge-base locking with atomic replacement, crash-safe OS file locks, and an
   in-process mutex.
 - Local Git history for `kb`, enabled by default and disabled with `--no-git` or `PIDGES_NO_GIT`.
   Every successful knowledge mutation is committed without remotes or pushes, with sanitised Git
-  configuration, parent-repository isolation, initial import of existing knowledge, scoped recovery of
-  uncommitted entries, fatal-state detection before mutation, and explicit `git_error` reporting.
+  configuration, parent-repository isolation, initial import of existing knowledge, scoped recovery
+  of uncommitted entries, fatal-state detection before mutation, and explicit `git_error` reporting.
 - Opportunistic cleanup of expired messages and stale temporary files; empty destination directories
   remain discoverable.
 - Path validation for all namespace components, Windows reserved device names, symlinks, and Windows
@@ -128,9 +129,9 @@ state.
   wakeups, cancellation and ping during a blocked wait, concurrent messages from 20 processes,
   concurrent knowledge-base create races, and concurrent replace/get/delete races.
 - Git integration tests for initialisation, existing-knowledge import, commit messages and authors,
-  history, recovery of dirty entries, fatal interrupted states, parent-repository isolation, inherited
-  `GIT_*` variables, untracked deletes, temporary-file exclusion, the `--no-git` opt-out, missing Git
-  startup failure, and concurrent Git-enabled writes.
+  history, recovery of dirty entries, fatal interrupted states, parent-repository isolation,
+  inherited `GIT_*` variables, untracked deletes, temporary-file exclusion, the `--no-git` opt-out,
+  missing Git startup failure, and concurrent Git-enabled writes.
 
 ### Security
 
@@ -152,6 +153,8 @@ state.
 - Reject duplicate in-flight wait request IDs and clean up duplicate-path watches.
 - Reject `null` for `delete.expected_revision`, and return `deleted: false` for expired messages.
 - Reject case-insensitive destination directory collisions on write.
-- Run Git commands from the worktree root so a subdirectory working directory cannot alter pathspecs.
-- Allow corrupt stream messages to be deleted while still returning `deleted: false` for expired ones.
+- Run Git commands from the worktree root so a subdirectory working directory cannot alter
+  pathspecs.
+- Allow corrupt stream messages to be deleted while still returning `deleted: false` for expired
+  ones.
 - Release the KB OS lock before the in-process mutex, and remove the final retry sleep.

@@ -3,7 +3,8 @@
 Single ranked backlog, most important first. Entries are **deleted** when done, never annotated - a
 plan that accumulates completed entries stops being read.
 
-Each entry is a heading, a tag line, then **one paragraph**. No design; anything longer needs an ADR.
+Each entry is a heading, a tag line, then **one paragraph**. No design; anything longer needs an
+ADR.
 
 - **Type** - `bug`, `debt`, `feature` or `docs`.
 - **Importance** - `low`, `medium`, `high`: what it costs to keep not doing this.
@@ -22,8 +23,8 @@ memories appear.
 
 **Type:** debt - **Importance:** high - **Effort:** medium
 
-On the dogfood workload, either meet the latency gate in `docs/testing.md`, or relax the targets with
-evidence. All four latency checks currently fail.
+On the dogfood workload, either meet the latency gate in `docs/testing.md`, or relax the targets
+with evidence. All four latency checks currently fail.
 
 ## Tune BM25 weights and the stale threshold from the benchmark
 
@@ -43,8 +44,8 @@ it; Git remains the human audit path meanwhile.
 
 **Type:** feature - **Importance:** low - **Effort:** high
 
-Re-evaluate indexing repository documentation only if users report that an empty vault is why they do
-not adopt pidges. The reasons it is out of scope now are in ADR-0003.
+Re-evaluate indexing repository documentation only if users report that an empty vault is why they
+do not adopt pidges. The reasons it is out of scope now are in ADR-0003.
 
 ## Reconsider embeddings on demonstrated lexical misses
 

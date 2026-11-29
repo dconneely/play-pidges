@@ -5,8 +5,8 @@ description: Use pidges, the local shared memory vault MCP server, to recall dur
 
 # pidges shared memory
 
-`pidges` is a local MCP server that gives every agent on this machine one durable memory vault. It is
-not a message bus, task board or live coordination service; use Herdr for that.
+`pidges` is a local MCP server that gives every agent on this machine one durable memory vault. It
+is not a message bus, task board or live coordination service; use Herdr for that.
 
 Use the pidges tools whenever a task depends on knowledge that may outlive the current session or
 repository. The tool names may be namespaced by the client, for example `mcp__pidges__recall` or
@@ -21,10 +21,10 @@ this skill, and verifying the connection.
 
 ## Session protocol
 
-1. **Before a non-trivial task**, call `recall` with the repository collection and the task's important
-   terms. A useful default is `limit: 10`.
-2. **Before changing an unfamiliar subsystem**, call `recall` again with the subsystem, tool or error
-   text. Use `kinds: ["gotcha"]` when looking specifically for failure modes.
+1. **Before a non-trivial task**, call `recall` with the repository collection and the task's
+   important terms. A useful default is `limit: 10`.
+2. **Before changing an unfamiliar subsystem**, call `recall` again with the subsystem, tool or
+   error text. Use `kinds: ["gotcha"]` when looking specifically for failure modes.
 3. **Use `get` only when the snippet is insufficient.** `recall` returns bounded snippets; `get`
    returns the full memory.
 4. **After resolving a non-obvious issue**, call `remember`. Write one focused memory, not a diary.
@@ -84,9 +84,10 @@ most eight tags and three levels. Tags are a lightweight taxonomy, not a formal 
 - `tags` requires every listed tag to match.
 - `status` defaults to `active`. Use `superseded` or `deprecated` only for deliberate history work.
 - With no query, `recall` returns current memories newest first. This is the onboarding call.
-- `corrupt_count` greater than zero means some Markdown files are unreadable. Use `list` to find them.
-- `index_stale: true` means the canonical write succeeded but the index update failed. Recall repairs
-  it; do not repeat the write.
+- `corrupt_count` greater than zero means some Markdown files are unreadable. Use `list` to find
+  them.
+- `index_stale: true` means the canonical write succeeded but the index update failed. Recall
+  repairs it; do not repeat the write.
 
 ## Remember
 
@@ -111,7 +112,8 @@ Write high-signal memories:
 - Add sources such as paths, commits, URLs or commands.
 - Omit `body`, `tags`, `sources` or `data` only when they should be cleared; `remember` replaces the
   whole document.
-- For create-only, set `expected_revision: null`. For compare-and-swap, pass the revision from `get`.
+- For create-only, set `expected_revision: null`. For compare-and-swap, pass the revision from
+  `get`.
 
 Do not store:
 
@@ -155,10 +157,10 @@ To retire a memory without a replacement:
 ## Error recovery
 
 - `stale_revision`: call `get`, reconcile the current record, then retry with the current revision.
-- `invalid_name`: fix the collection, key or `updated_by` to match
-  `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
+- `invalid_name`: fix the collection, key or `updated_by` to match `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
 - `too_large`: shorten the subject, body, data, tags or sources.
-- `invalid_argument`: re-read the tool schema; unknown fields and explicit `null` guards are rejected.
+- `invalid_argument`: re-read the tool schema; unknown fields and explicit `null` guards are
+  rejected.
 - `git_error`: the write may remain in the working tree; the next mutation recovers it. Report the
   error rather than retrying blindly.
 - `index_stale` is not a failed write. The next recall rebuilds the disposable index.

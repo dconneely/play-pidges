@@ -22,8 +22,8 @@ automated benchmark gate therefore fails, so v2 is not declared shipped.
 - Active-record leakage: **0 queries**.
 - One-shot sufficiency: **100%**.
 - Overlap advice: **100%** Recall@3 on related probes, **0%** false positives on unrelated probes.
-- Latency: warm open p95 **50 ms**, cached-burst recall p95 **24 ms**, cold-cache recall p95
-  **18 ms**, full rebuild median **334 ms**. Zero Git spawns during recall **true**.
+- Latency: warm open p95 **50 ms**, cached-burst recall p95 **24 ms**, cold-cache recall p95 **18
+  ms**, full rebuild median **334 ms**. Zero Git spawns during recall **true**.
 
 The ranking, leakage, one-shot and overlap criteria pass. All four latency checks fail, and the
 14-day dogfood gate has not run. See [`../testing.md`](../testing.md) for the gate definitions and
@@ -43,8 +43,8 @@ ADR-0006 for why a failed gate withholds the release.
 - **The disciplined folder as the strongest baseline.** A collection-scoped `rg` baseline scores
   higher (R-Precision 0.690), so the result is reported against all three rather than claiming the
   minimum comparator as the best one.
-- **Warm open as a comfortable pass.** It is at the 50 ms limit, so the gate fails rather than passing
-  with margin.
+- **Warm open as a comfortable pass.** It is at the 50 ms limit, so the gate fails rather than
+  passing with margin.
 
 ## Open questions
 

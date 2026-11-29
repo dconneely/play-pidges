@@ -11,8 +11,8 @@ decision-makers:
 A memory record carries a subject, kind, status, tags, sources, optional structured data and
 timestamps. Several further fields were considered and left out: confidence scores, a pinned flag,
 `valid_until`, `verified_at`, free-form related links, and typed entities or graph edges. Each looks
-useful in isolation. Without a record, a later contributor is likely to add one as an improvement and
-reintroduce the problem it was meant to avoid.
+useful in isolation. Without a record, a later contributor is likely to add one as an improvement
+and reintroduce the problem it was meant to avoid.
 
 ## Considered Options
 

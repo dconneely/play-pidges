@@ -2,8 +2,8 @@
 
 When the pidges MCP tools are available:
 
-- At the start of a non-trivial task, call `recall` with collection `repo-<name>`, the task's important
-  terms, and `limit: 10`.
+- At the start of a non-trivial task, call `recall` with collection `repo-<name>`, the task's
+  important terms, and `limit: 10`.
 - Before changing unfamiliar code, call `recall` with the subsystem, tool or error text. Use
   `kinds: ["gotcha"]` for failure modes.
 - After resolving a non-obvious issue, call `remember` once with a stable key, a specific subject,

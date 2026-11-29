@@ -75,8 +75,8 @@ Two kinds of entry, and the distinction matters:
 - **Expected:** a successful mutation means the index reflects it
 - **Actual:** if the Git commit succeeds and the index update fails, the tool returns success with
   `index_stale: true`; recall repairs the index
-- **Why:** the index is derived and must never be a second source of truth; failing the write would be
-  worse than repairing a disposable view
+- **Why:** the index is derived and must never be a second source of truth; failing the write would
+  be worse than repairing a disposable view
 - **Pinned by:** the normal-path `index_stale` assertions in `tests/mcp.rs`; no test forces the
   failure path
 - **Expires when:** never while the index is derived
