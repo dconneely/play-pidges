@@ -9,6 +9,8 @@ by each MCP client, so there is no daemon, account or remote service.
 > open is borderline at the 50 ms limit, while cold-cache recall and full rebuild remain above their
 > targets, and the 14-day dogfood period is outstanding. Per the design's kill switch, v2 is not
 > declared shipped yet.
+>
+> Current gate status and next actions: [`docs/status.md`](docs/status.md).
 
 `pidges` is the durable memory and data plane. It does not try to be the control plane: live agent
 coordination, wake-ups and orchestration belong to a harness such as Herdr. The value `pidges` adds is

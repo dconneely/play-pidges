@@ -610,3 +610,60 @@ It is not a message bus, task board, document search engine or knowledge graph. 
 coordination; a plain Git folder owns simplicity and unrestricted file access. `pidges` earns its
 place only if it clears the benchmark and dogfood gates and becomes part of daily multi-harness
 work.
+
+## Appendix A. Deployment modes
+
+### Current: local stdio
+
+`pidges` is spawned by each MCP client and speaks stdio. The canonical store and index are local
+files. Another machine cannot connect to that process or read that store unless it has separate
+access to the same files.
+
+Pointing a second machine at the store over SMB or NFS is not supported. SQLite WAL, Git index locks,
+advisory file locks, rename semantics, mtimes and case handling are not reliable enough across
+network filesystems for a shared writable vault.
+
+### Possible: network MCP server
+
+MCP Streamable HTTP would let one `pidges` process serve clients on other machines. The store should
+remain on the server's local disk; clients must not share the files directly.
+
+This requires more than a transport flag:
+
+- separate JSON-RPC handling from the stdio loop;
+- add Streamable HTTP sessions, SSE responses, origin checks, request limits and concurrency;
+- add TLS, authentication, per-agent authorisation and per-collection scopes;
+- replace self-asserted `updated_by` with authenticated identity for network writes;
+- define retention, audit, backup and redaction policy;
+- keep Herdr as the control plane.
+
+A generic stdio-to-HTTP bridge is acceptable only for a trusted private-network experiment. It does
+not add authentication, TLS, identity or safe concurrency.
+
+Advantages of a network server:
+
+- one canonical store and index across machines, with no Git sync or merge conflicts;
+- remote, CI and ephemeral agents can use the same memory;
+- central backup, audit, access control and secret scanning;
+- server-side retrieval and ranking improvements without upgrading every client;
+- read-only and per-repository access modes.
+
+Costs:
+
+- a much larger security and operational surface;
+- a single point of failure;
+- data governance and privacy obligations;
+- network latency and offline behaviour;
+- a poisoned memory can affect every connected agent.
+
+### Deferred: Git sync
+
+A local-first sync mode could push and pull the vault through a Git remote. It preserves offline use
+but introduces merge conflicts, divergent indexes and no single current truth. It is deferred until
+real cross-machine use demonstrates that a central server is unsuitable.
+
+### Recommendation
+
+Finish the local dogfood gate first. If cross-machine demand becomes real, add read-only Streamable
+HTTP first, with the store on local disk, behind TLS and an authenticating reverse proxy. Allow writes
+only after per-agent identity and audit are in place.
