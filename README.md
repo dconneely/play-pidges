@@ -4,10 +4,11 @@ A local, Git-versioned memory vault that several coding agents can share through
 [Model Context Protocol](https://modelcontextprotocol.io/). `pidges` runs over stdio and is launched
 by each MCP client, so there is no daemon, account or remote service.
 
-> This is release candidate `2.0.0-rc.1`. The automated benchmark passes the ranking, leakage,
-> one-shot, overlap, warm-open and recall-latency criteria, but full rebuild time and a stronger
-> collection-scoped baseline are not yet reliably met, and the 14-day dogfood period is outstanding.
-> Per the design's kill switch, v2 is not declared shipped yet.
+> This is release candidate `2.0.0-rc.1`. The automated benchmark passes ranking, leakage,
+> one-shot and overlap criteria, including against a stronger collection-scoped `rg` baseline. Warm
+> open is borderline at the 50 ms limit, while cold-cache recall and full rebuild remain above their
+> targets, and the 14-day dogfood period is outstanding. Per the design's kill switch, v2 is not
+> declared shipped yet.
 
 `pidges` is the durable memory and data plane. It does not try to be the control plane: live agent
 coordination, wake-ups and orchestration belong to a harness such as Herdr. The value `pidges` adds is

@@ -536,6 +536,70 @@ fn recall_snippets_are_utf8_safe() {
 }
 
 #[test]
+fn rejected_remember_does_not_create_a_collection() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    let mut arguments = remember_args("repo-new", "key", "Subject", "fact");
+    arguments["expected_revision"] = json!("0".repeat(64));
+    let error = server.call_error("remember", arguments);
+    assert_eq!(error_code(&error), "stale_revision");
+    assert!(!directory.path().join("vault").join("repo-new").exists());
+}
+
+#[test]
+fn tag_only_overlap_does_not_warn() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+
+    let mut first = remember_args(COLLECTION, "kafka", "Kafka rebalance strategy", "decision");
+    first["tags"] = json!(["topic/shared"]);
+    server.call("remember", first);
+
+    let mut second = remember_args(
+        COLLECTION,
+        "graphql",
+        "GraphQL schema federation",
+        "decision",
+    );
+    second["tags"] = json!(["topic/shared"]);
+    server.call("remember", second);
+
+    let mut probe = remember_args(COLLECTION, "wireguard", "WireGuard key rotation", "gotcha");
+    probe["tags"] = json!(["topic/shared"]);
+    let result = server.call("remember", probe);
+    assert_eq!(result["similar_entries"], Value::Null);
+}
+
+#[test]
+fn corrupt_index_is_rebuilt_on_open() {
+    let directory = temp_store();
+    let mut server = Server::start(directory.path());
+    remember(
+        &mut server,
+        COLLECTION,
+        "survivor",
+        "Survivor",
+        "fact",
+        "Durable body",
+    );
+    drop(server);
+
+    let index = directory.path().join(".index.sqlite");
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-wal"));
+    let _ = fs::remove_file(directory.path().join(".index.sqlite-shm"));
+    let file = fs::OpenOptions::new().write(true).open(&index).unwrap();
+    file.set_len(128).unwrap();
+    drop(file);
+
+    let mut server = Server::start(directory.path());
+    let result = server.call(
+        "recall",
+        json!({ "collection": COLLECTION, "query": "durable" }),
+    );
+    assert_eq!(result["memories"][0]["ref"], "repo-play-pidges/survivor");
+}
+
+#[test]
 fn recall_prefers_all_terms_and_reports_the_total() {
     let directory = temp_store();
     let mut server = Server::start(directory.path());

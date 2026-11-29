@@ -204,9 +204,14 @@ impl Store {
         self.git.check_fatal_files()?;
         self.git.recover_dirty_entries(None)?;
 
-        let collection_dir = self.ensure_collection(&request.collection)?;
-        let target = collection_dir.join(format!("{}.md", request.key));
-        let existing = read_optional_memory(&target, &request.collection, &request.key)?;
+        let collection_dir = self.existing_collection(&request.collection)?;
+        let existing_target = collection_dir
+            .as_ref()
+            .map(|directory| directory.join(format!("{}.md", request.key)));
+        let existing = match &existing_target {
+            Some(path) => read_optional_memory(path, &request.collection, &request.key)?,
+            None => None,
+        };
         if let Some(existing) = &existing {
             if existing.content.status != Status::Active {
                 return Err(PidgesError::invalid_argument(
@@ -293,6 +298,8 @@ impl Store {
         limits::validate_rendered_document(&new_content)?;
         let new_revision = sha256_hex(new_content.as_bytes());
         let ref_string = names::memory_ref(&request.collection, &request.key);
+        let collection_dir = self.ensure_collection(&request.collection)?;
+        let target = collection_dir.join(format!("{}.md", request.key));
 
         if let Some((old_collection, old_key, old_path)) = supersedes_path {
             let old_memory = old_memory.expect("supersedes target loaded above");
@@ -806,7 +813,7 @@ impl Store {
             .is_empty()?;
         if index_empty {
             let _lock = self.lock()?;
-            let current = self.scan_states_cached()?;
+            let current = self.scan_states()?;
             return self.rebuild_index(&current);
         }
 
@@ -816,7 +823,7 @@ impl Store {
             return Ok(());
         }
         let _lock = self.lock()?;
-        let current = self.scan_states_cached()?;
+        let current = self.scan_states()?;
         if self.index_is_current(&current)? {
             self.mark_index_clean();
             return Ok(());
@@ -1526,7 +1533,14 @@ fn similarity_score(
     candidate_subject: &str,
     candidate_tags: &[String],
 ) -> f64 {
-    let subject_score = jaccard(&lexical_tokens(subject), &lexical_tokens(candidate_subject));
+    let left = lexical_tokens(subject);
+    let right = lexical_tokens(candidate_subject);
+    let subject_intersection = left.intersection(&right).count();
+    if subject_intersection == 0 {
+        return 0.0;
+    }
+    let subject_union = left.len() + right.len() - subject_intersection;
+    let subject_score = subject_intersection as f64 / subject_union as f64;
     let tag_score = jaccard(&tag_tokens(tags), &tag_tokens(candidate_tags));
     (((subject_score * 0.75) + (tag_score * 0.25)) * 1000.0).round() / 1000.0
 }
@@ -1676,15 +1690,26 @@ fn lock_vault<'a>(root: &Path, mutex: &'a Mutex<()>) -> Result<VaultLock<'a>, Pi
 
 fn open_index(root: &Path) -> Result<Index, PidgesError> {
     let path = root.join(".index.sqlite");
-    match Index::open(&path) {
+    let open = |path: &Path| -> Result<Index, PidgesError> {
+        let index = Index::open(path)?;
+        if !index.quick_check()? {
+            return Err(PidgesError::index("index integrity check failed"));
+        }
+        Ok(index)
+    };
+    match open(&path) {
         Ok(index) => Ok(index),
         Err(_) => {
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(root.join(".index.sqlite-wal"));
-            let _ = fs::remove_file(root.join(".index.sqlite-shm"));
-            Index::open(&path)
+            remove_index_files(root);
+            open(&path)
         }
     }
+}
+
+fn remove_index_files(root: &Path) {
+    let _ = fs::remove_file(root.join(".index.sqlite"));
+    let _ = fs::remove_file(root.join(".index.sqlite-wal"));
+    let _ = fs::remove_file(root.join(".index.sqlite-shm"));
 }
 
 fn verify_exact_case(parent: &Path, component: &str) -> Result<(), PidgesError> {

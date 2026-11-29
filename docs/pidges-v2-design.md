@@ -566,17 +566,15 @@ If any mandatory criterion fails, v2 does not ship.
 
 Reference run on Windows, 29 November 2026:
 
-- R-Precision +41.0 pp over naive `rg` and +27.1 pp over the design's disciplined folder.
-- Recall@5 +14.6 pp over the disciplined folder; leakage 0; one-shot 100%; overlap advice 100%
-  Recall@3 with 0% false positives.
-- Warm open p95 17 ms and recall p95 3 ms.
-- Against a stronger collection-scoped `rg` baseline, Recall@5 improves by only +7.1 pp, below the
-  +10 pp target.
-- Full rebuild ranged from 262 ms to 447 ms across runs; the 300 ms target is not reliably met on
-  this Windows host with real-time file scanning.
+- R-Precision +39.4 pp over naive `rg`, +24.6 pp over the design's disciplined folder and +20.4 pp
+  over a stronger collection-scoped folder.
+- Recall@5 +17.1 pp over the disciplined folder and +10.4 pp over the scoped folder; leakage 0;
+  one-shot 100%; overlap advice 100% Recall@3 with 0% false positives.
+- Warm open p95 50 ms, at the limit; cold-cache recall p95 18 ms and full rebuild median 334 ms,
+  both above target.
 
-The automated gate therefore does not pass cleanly, so v2 is not declared shipped. The 14-day
-dogfood period is still outstanding.
+The automated gate therefore fails on cold-cache recall and full rebuild latency, so v2 is not
+declared shipped. The 14-day dogfood period is still outstanding.
 
 ### Functional tests
 

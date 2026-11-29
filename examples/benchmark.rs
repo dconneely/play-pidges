@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use pidges::memory::{self, Kind, MemoryDoc, Status};
 use pidges::names;
-use pidges::store::{RecallRequest, RememberRequest, Store};
+use pidges::store::{ForgetMode, ForgetRequest, RecallRequest, RememberRequest, Store};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -162,15 +162,19 @@ fn run() -> Result<(), String> {
     let mut pidges_rp = 0.0;
     let mut pidges_mrr = 0.0;
     let mut pidges_r5 = 0.0;
+    let mut pidges_ndcg = 0.0;
     let mut naive_p5 = 0.0;
     let mut naive_rp = 0.0;
     let mut naive_r5 = 0.0;
+    let mut naive_ndcg = 0.0;
     let mut disciplined_p5 = 0.0;
     let mut disciplined_rp = 0.0;
     let mut disciplined_r5 = 0.0;
+    let mut disciplined_ndcg = 0.0;
     let mut scoped_p5 = 0.0;
     let mut scoped_rp = 0.0;
     let mut scoped_r5 = 0.0;
+    let mut scoped_ndcg = 0.0;
     let mut one_shot = 0usize;
     let mut leakage = 0usize;
     let mut by_category: BTreeMap<String, (usize, f64, f64)> = BTreeMap::new();
@@ -218,8 +222,9 @@ fn run() -> Result<(), String> {
         }
         pidges_p5 += precision;
         pidges_rp += precision_at_r;
-        pidges_mrr += mrr;
         pidges_r5 += recall;
+        pidges_ndcg += ndcg_at_5(&refs, &expected);
+        pidges_mrr += mrr;
         eligible_queries += 1;
 
         if refs.iter().any(|reference| {
@@ -233,11 +238,21 @@ fn run() -> Result<(), String> {
         let one_shot_result = store
             .recall(recall_request(case, ONE_SHOT_BUDGET, TOP_K))
             .map_err(|error| error.to_string())?;
-        if one_shot_result
-            .memories
+        let present = expected
             .iter()
-            .any(|memory| expected.contains(&memory.reference))
-        {
+            .filter(|reference| {
+                one_shot_result
+                    .memories
+                    .iter()
+                    .any(|memory| memory.reference.as_str() == reference.as_str())
+            })
+            .count();
+        let sufficient = if expected.len() == 1 {
+            present == 1
+        } else {
+            present >= 2
+        };
+        if sufficient {
             one_shot += 1;
         }
 
@@ -260,6 +275,7 @@ fn run() -> Result<(), String> {
             .count();
         naive_p5 += naive_hits as f64 / TOP_K as f64;
         naive_rp += r_precision(&naive, &expected);
+        naive_ndcg += ndcg_at_5(&naive, &expected);
         naive_r5 += if expected.is_empty() {
             0.0
         } else {
@@ -267,6 +283,7 @@ fn run() -> Result<(), String> {
         };
         disciplined_p5 += disciplined_hits as f64 / TOP_K as f64;
         disciplined_rp += r_precision(&disciplined, &expected);
+        disciplined_ndcg += ndcg_at_5(&disciplined, &expected);
         disciplined_r5 += if expected.is_empty() {
             0.0
         } else {
@@ -279,6 +296,7 @@ fn run() -> Result<(), String> {
             .count();
         scoped_p5 += scoped_hits as f64 / TOP_K as f64;
         scoped_rp += r_precision(&scoped, &expected);
+        scoped_ndcg += ndcg_at_5(&scoped, &expected);
         scoped_r5 += if expected.is_empty() {
             0.0
         } else {
@@ -301,27 +319,35 @@ fn run() -> Result<(), String> {
     let pidges_rp = pidges_rp / denominator;
     let pidges_mrr = pidges_mrr / denominator;
     let pidges_r5 = pidges_r5 / denominator;
+    let pidges_ndcg = pidges_ndcg / denominator;
     let naive_p5 = naive_p5 / denominator;
     let naive_rp = naive_rp / denominator;
     let naive_r5 = naive_r5 / denominator;
+    let naive_ndcg = naive_ndcg / denominator;
     let disciplined_p5 = disciplined_p5 / denominator;
     let disciplined_rp = disciplined_rp / denominator;
     let disciplined_r5 = disciplined_r5 / denominator;
+    let disciplined_ndcg = disciplined_ndcg / denominator;
     let scoped_p5 = scoped_p5 / denominator;
     let scoped_rp = scoped_rp / denominator;
     let scoped_r5 = scoped_r5 / denominator;
+    let scoped_ndcg = scoped_ndcg / denominator;
     let one_shot_rate = one_shot as f64 / denominator;
 
     println!();
     println!("ranking (mean over {eligible_queries} queries)");
     println!(
-        "  pidges             P@5 {pidges_p5:.3}  R-Prec {pidges_rp:.3}  R@5 {pidges_r5:.3}  MRR {pidges_mrr:.3}"
+        "  pidges             P@5 {pidges_p5:.3}  R-Prec {pidges_rp:.3}  R@5 {pidges_r5:.3}  nDCG@5 {pidges_ndcg:.3}  MRR {pidges_mrr:.3}"
     );
-    println!("  naive rg           P@5 {naive_p5:.3}  R-Prec {naive_rp:.3}  R@5 {naive_r5:.3}");
     println!(
-        "  disciplined rg     P@5 {disciplined_p5:.3}  R-Prec {disciplined_rp:.3}  R@5 {disciplined_r5:.3}"
+        "  naive rg           P@5 {naive_p5:.3}  R-Prec {naive_rp:.3}  R@5 {naive_r5:.3}  nDCG@5 {naive_ndcg:.3}"
     );
-    println!("  scoped rg (extra)  P@5 {scoped_p5:.3}  R-Prec {scoped_rp:.3}  R@5 {scoped_r5:.3}");
+    println!(
+        "  disciplined rg     P@5 {disciplined_p5:.3}  R-Prec {disciplined_rp:.3}  R@5 {disciplined_r5:.3}  nDCG@5 {disciplined_ndcg:.3}"
+    );
+    println!(
+        "  scoped rg (extra)  P@5 {scoped_p5:.3}  R-Prec {scoped_rp:.3}  R@5 {scoped_r5:.3}  nDCG@5 {scoped_ndcg:.3}"
+    );
     println!(
         "  delta vs naive     R-Prec {:.1} pp",
         (pidges_rp - naive_rp) * 100.0
@@ -373,6 +399,7 @@ fn run() -> Result<(), String> {
     println!("  recall p95         {:?}", latency.recall_p95);
     println!("  identifier p95     {:?}", latency.unique_recall_p95);
     println!("  conceptual p95     {:?}", latency.concept_recall_p95);
+    println!("  cold-cache p95     {:?}", latency.cold_recall_p95);
     println!("  rebuild median     {:?}", latency.rebuild_median);
     println!("  zero Git spawns    {}", latency.no_git_spawns);
 
@@ -401,8 +428,8 @@ fn run() -> Result<(), String> {
     if latency.open_p95 >= Duration::from_millis(50) {
         failures.push("warm open p95 must be under 50 ms");
     }
-    if latency.recall_p95 >= Duration::from_millis(15) {
-        failures.push("recall p95 must be under 15 ms");
+    if latency.cold_recall_p95 >= Duration::from_millis(15) {
+        failures.push("cold-cache recall p95 must be under 15 ms");
     }
     if !latency.no_git_spawns {
         failures.push("recall must not spawn Git");
@@ -766,6 +793,25 @@ fn reciprocal_rank(refs: &[String], expected: &HashSet<String>) -> f64 {
         .map_or(0.0, |index| 1.0 / (index + 1) as f64)
 }
 
+fn ndcg_at_5(refs: &[String], expected: &HashSet<String>) -> f64 {
+    let dcg = refs
+        .iter()
+        .take(TOP_K)
+        .enumerate()
+        .filter(|(_, reference)| expected.contains(*reference))
+        .map(|(index, _)| 1.0 / ((index + 2) as f64).log2())
+        .sum::<f64>();
+    let ideal = expected.len().min(TOP_K);
+    let idcg = (0..ideal)
+        .map(|index| 1.0 / ((index + 2) as f64).log2())
+        .sum::<f64>();
+    if idcg == 0.0 {
+        0.0
+    } else {
+        dcg / idcg
+    }
+}
+
 fn query_tokens(query: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut tokens = Vec::new();
@@ -780,7 +826,7 @@ fn query_tokens(query: &str) -> Vec<String> {
         tokens.push(token);
     }
     for token in query.split(|character: char| !character.is_alphanumeric()) {
-        if token.is_empty() {
+        if token.len() < 2 {
             continue;
         }
         let token = token.to_lowercase();
@@ -790,6 +836,9 @@ fn query_tokens(query: &str) -> Vec<String> {
         if tokens.len() == 16 {
             break;
         }
+    }
+    if tokens.is_empty() && !trimmed.is_empty() {
+        tokens.push(trimmed.to_lowercase());
     }
     tokens
 }
@@ -823,10 +872,11 @@ fn overlap_metrics(
             .split_once('/')
             .ok_or_else(|| format!("invalid expected ref: {expected}"))?;
         let kind = Kind::parse(&case.probe_kind).unwrap_or(Kind::Fact);
+        let probe_key = format!("related-probe-{probe_index}");
         let result = related_store
             .remember(RememberRequest {
                 collection: collection.to_string(),
-                key: format!("related-probe-{probe_index}"),
+                key: probe_key.clone(),
                 subject: case.probe_subject.clone(),
                 kind,
                 body: Some("Overlap benchmark probe.".to_string()),
@@ -846,6 +896,16 @@ fn overlap_metrics(
         {
             related_hits += 1;
         }
+        related_store
+            .forget(ForgetRequest {
+                collection: collection.to_string(),
+                key: probe_key,
+                mode: ForgetMode::Delete,
+                reason: None,
+                updated_by: "bench".to_string(),
+                expected_revision: None,
+            })
+            .map_err(|error| error.to_string())?;
         related_total += 1;
         probe_index += 1;
     }
@@ -857,20 +917,21 @@ fn overlap_metrics(
     let mut false_positives = 0;
     let mut unrelated_total = 0;
     probe_index = 0;
+    let collections = [
+        "global",
+        "repo-play-pidges",
+        "repo-data-api",
+        "repo-web-console",
+        "repo-infra",
+    ];
     for case in overlap.iter().filter(|case| !case.related) {
-        let collection = if corpus
-            .iter()
-            .any(|entry| entry.collection == "repo-play-pidges")
-        {
-            "repo-play-pidges"
-        } else {
-            "global"
-        };
+        let collection = collections[probe_index % collections.len()];
+        let probe_key = format!("unrelated-probe-{probe_index}");
         let kind = Kind::parse(&case.probe_kind).unwrap_or(Kind::Fact);
         let result = unrelated_store
             .remember(RememberRequest {
                 collection: collection.to_string(),
-                key: format!("unrelated-probe-{probe_index}"),
+                key: probe_key.clone(),
                 subject: case.probe_subject.clone(),
                 kind,
                 body: Some("Overlap benchmark probe.".to_string()),
@@ -886,6 +947,16 @@ fn overlap_metrics(
         if !result.similar_entries.is_empty() {
             false_positives += 1;
         }
+        unrelated_store
+            .forget(ForgetRequest {
+                collection: collection.to_string(),
+                key: probe_key,
+                mode: ForgetMode::Delete,
+                reason: None,
+                updated_by: "bench".to_string(),
+                expected_revision: None,
+            })
+            .map_err(|error| error.to_string())?;
         unrelated_total += 1;
         probe_index += 1;
     }
@@ -906,6 +977,7 @@ struct LatencyMetrics {
     recall_p95: Duration,
     unique_recall_p95: Duration,
     concept_recall_p95: Duration,
+    cold_recall_p95: Duration,
     rebuild_median: Duration,
     no_git_spawns: bool,
 }
@@ -966,6 +1038,24 @@ fn latency_metrics(work: &Path) -> Result<LatencyMetrics, String> {
     if let Some(path) = old_path {
         std::env::set_var("PATH", path);
     }
+    let mut cold_recalls = Vec::new();
+    for index in 0..5 {
+        std::thread::sleep(Duration::from_millis(1100));
+        let query = format!("module {} build cache", (index * 37) % LATENCY_RECORDS);
+        let started = Instant::now();
+        let result = store.recall(RecallRequest {
+            query: Some(query),
+            collection: Some("repo-latency".to_string()),
+            include_global: true,
+            kinds: Vec::new(),
+            tags: Vec::new(),
+            status: Status::Active,
+            max_chars: Some(4000),
+            limit: Some(10),
+        });
+        cold_recalls.push(started.elapsed());
+        result.map_err(|error| error.to_string())?;
+    }
     drop(store);
 
     // Warm the vault files and one full rebuild so the measured rebuilds
@@ -995,6 +1085,7 @@ fn latency_metrics(work: &Path) -> Result<LatencyMetrics, String> {
         recall_p95: percentile(&mut recalls, 95),
         unique_recall_p95: percentile(&mut unique_recalls, 95),
         concept_recall_p95: percentile(&mut concept_recalls, 95),
+        cold_recall_p95: percentile(&mut cold_recalls, 95),
         rebuild_median: percentile(&mut rebuilds, 50),
         no_git_spawns,
     })

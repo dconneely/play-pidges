@@ -647,8 +647,7 @@ fn ensure_git_available() -> Result<(), PidgesError> {
     match output {
         Ok(output) if output.status.success() => Ok(()),
         _ => Err(PidgesError::git(
-            "Git history is enabled by default, but the git executable is unavailable. \
-             Install Git or start pidges with --no-git (or set PIDGES_NO_GIT=1).",
+            "pidges requires the git executable. Install Git and ensure it is available on PATH.",
         )),
     }
 }

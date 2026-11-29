@@ -73,12 +73,11 @@ impl Index {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(|error| PidgesError::index(format!("cannot enable WAL: {error}")))?;
-        // The index is disposable, so skip the commit fsync entirely.
+        // WAL NORMAL keeps the disposable index crash-safe enough without the
+        // cost of a full fsync on every rebuild or mutation.
         connection
-            .pragma_update(None, "synchronous", "OFF")
-            .map_err(|error| {
-                PidgesError::index(format!("cannot disable synchronous mode: {error}"))
-            })?;
+            .pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|error| PidgesError::index(format!("cannot set synchronous mode: {error}")))?;
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|error| PidgesError::index(format!("cannot set busy timeout: {error}")))?;
@@ -342,6 +341,23 @@ impl Index {
         Ok(count == 0)
     }
 
+    pub fn quick_check(&self) -> Result<bool, PidgesError> {
+        let mut statement = self
+            .connection
+            .prepare("PRAGMA quick_check")
+            .map_err(|error| PidgesError::index(error.to_string()))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| PidgesError::index(error.to_string()))?;
+        for row in rows {
+            let result = row.map_err(|error| PidgesError::index(error.to_string()))?;
+            if result != "ok" {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn file_states(&self) -> Result<HashMap<String, (i64, i64)>, PidgesError> {
         let mut statement = self
             .connection
@@ -443,9 +459,9 @@ impl Index {
                 .map(|token| format!("\"{token}\""))
                 .collect::<Vec<_>>()
                 .join(" AND ");
-            let (and_memories, and_total) =
+            let (mut and_memories, and_total) =
                 self.recall_ranked(&and_query, &filter_sql, &filter_params, limit)?;
-            if !and_memories.is_empty() {
+            if and_memories.len() >= limit {
                 return Ok((and_memories, and_total));
             }
             let or_query = tokens
@@ -453,7 +469,21 @@ impl Index {
                 .map(|token| format!("\"{token}\""))
                 .collect::<Vec<_>>()
                 .join(" OR ");
-            self.recall_ranked(&or_query, &filter_sql, &filter_params, limit)
+            let (or_memories, or_total) =
+                self.recall_ranked(&or_query, &filter_sql, &filter_params, limit)?;
+            let mut seen = and_memories
+                .iter()
+                .map(|memory| (memory.collection.clone(), memory.key.clone()))
+                .collect::<HashSet<_>>();
+            for memory in or_memories {
+                if and_memories.len() >= limit {
+                    break;
+                }
+                if seen.insert((memory.collection.clone(), memory.key.clone())) {
+                    and_memories.push(memory);
+                }
+            }
+            Ok((and_memories, or_total.max(and_total)))
         }
     }
 

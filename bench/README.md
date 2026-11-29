@@ -39,27 +39,27 @@ rebuild time over 1,000 records.
 Windows, release build, 29 November 2026:
 
 ```text
-pidges             P@5 0.450  R-Prec 0.869  R@5 0.944  MRR 1.000
-naive rg           P@5 0.315  R-Prec 0.458  R@5 0.696
-disciplined rg     P@5 0.365  R-Prec 0.598  R@5 0.798
-scoped rg (extra)  P@5 0.410  R-Prec 0.640  R@5 0.873
+pidges             P@5 0.470  R-Prec 0.894  R@5 0.977  nDCG@5 0.968  MRR 1.000
+naive rg           P@5 0.320  R-Prec 0.500  R@5 0.721  nDCG@5 0.628
+disciplined rg     P@5 0.370  R-Prec 0.648  R@5 0.806  nDCG@5 0.760
+scoped rg (extra)  P@5 0.410  R-Prec 0.690  R@5 0.873  nDCG@5 0.820
 
-delta vs naive        R-Prec +41.0 pp
-delta vs disciplined  R-Prec +27.1 pp  R@5 +14.6 pp
-delta vs scoped rg    R-Prec +22.9 pp  R@5  +7.1 pp
+delta vs naive        R-Prec +39.4 pp
+delta vs disciplined  R-Prec +24.6 pp  R@5 +17.1 pp
+delta vs scoped rg    R-Prec +20.4 pp  R@5 +10.4 pp
 
 active leakage        0 queries
 one-shot              100.0%
 overlap related       100.0% Recall@3
 overlap unrelated     0.0% false positives
 
-warm open p95         17 ms
-recall p95            3 ms
-rebuild median        262-447 ms across runs
+warm open p95         50 ms (at the limit)
+cached-burst p95      24 ms
+cold-cache p95        18 ms
+rebuild median        334 ms
 zero Git spawns       true
 ```
 
-The automated gate is not stable on this Windows host: the full rebuild target of 300 ms is
-sometimes met and sometimes missed, and the stronger collection-scoped `rg` baseline is below the
-+10 pp Recall@5 target. Per the design's kill switch, v2 is not declared shipped. The 14-day dogfood
-period across at least two agent harnesses is also still pending.
+The automated gate fails on cold-cache recall and full rebuild latency. Per the design's kill
+switch, v2 is not declared shipped. The 14-day dogfood period across at least two agent harnesses is
+also still pending.
