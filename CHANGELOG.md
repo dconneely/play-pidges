@@ -41,6 +41,8 @@ migration path and no existing-user compatibility layer: v2 requires a fresh sto
   naive and disciplined `rg` baselines, R-Precision and Recall@5 gates, overlap advice, and latency
   checks over 1,000 records.
 - Ten concurrent writer and reader processes with clean commits and no SQLite busy failures.
+- Portable `pidges` agent skill in `.agents/skills/pidges`, with a detailed setup reference,
+  per-agent MCP configuration snippets, a global `AGENTS.md` block and an opt-in Windows installer.
 
 ### Changed
 

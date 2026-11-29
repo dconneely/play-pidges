@@ -50,6 +50,39 @@ The default store is the platform local data directory joined with `pidges`:
 
 Every MCP client that should share memory must use the same `--store` directory.
 
+## Agent skill
+
+The repository ships a portable agent skill at
+[`.agents/skills/pidges`](.agents/skills/pidges). It tells agents when to call `recall`, how to write
+high-signal `remember` records, how to supersede or deprecate memories, and how to handle errors. It
+does not install itself.
+
+OpenCode discovers the skill automatically while working in this repository. To use it from every
+project, install it into a global skills directory:
+
+```powershell
+Copy-Item ".agents\skills\pidges" "$env:USERPROFILE\.agents\skills\pidges" -Recurse -Force
+Copy-Item ".agents\skills\pidges" "$env:USERPROFILE\.claude\skills\pidges" -Recurse -Force
+```
+
+The skill includes:
+
+- [`references/setup.md`](.agents/skills/pidges/references/setup.md): build, install, MCP
+  registration for Claude Code, OpenCode and Antigravity, skill installation, verification and
+  troubleshooting;
+- [`assets/AGENTS.md`](.agents/skills/pidges/assets/AGENTS.md): a short always-on instruction block
+  for a global `AGENTS.md`;
+- [`assets/install.ps1`](.agents/skills/pidges/assets/install.ps1): an opt-in Windows installer that
+  builds and copies the binary, then registers it only when the corresponding switches are passed.
+
+A minimal opt-in setup on this machine is:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File `
+  ".agents\skills\pidges\assets\install.ps1" `
+  -RegisterClaude -RegisterOpenCode -RegisterAntigravity -InstallSkill
+```
+
 ## MCP client configuration
 
 Claude Desktop (`claude_desktop_config.json`):
