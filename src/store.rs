@@ -298,8 +298,6 @@ impl Store {
         limits::validate_rendered_document(&new_content)?;
         let new_revision = sha256_hex(new_content.as_bytes());
         let ref_string = names::memory_ref(&request.collection, &request.key);
-        let collection_dir = self.ensure_collection(&request.collection)?;
-        let target = collection_dir.join(format!("{}.md", request.key));
 
         if let Some((old_collection, old_key, old_path)) = supersedes_path {
             let old_memory = old_memory.expect("supersedes target loaded above");
@@ -320,6 +318,8 @@ impl Store {
             });
             limits::validate_rendered_document(&old_content)?;
             let old_revision = sha256_hex(old_content.as_bytes());
+            let collection_dir = self.ensure_collection(&request.collection)?;
+            let target = collection_dir.join(format!("{}.md", request.key));
             publish_pair(
                 &target,
                 new_content.as_bytes(),
@@ -383,6 +383,8 @@ impl Store {
             });
         }
 
+        let collection_dir = self.ensure_collection(&request.collection)?;
+        let target = collection_dir.join(format!("{}.md", request.key));
         write_replacement(&target, new_content.as_bytes())?;
         self.git.commit_remember(
             &format!("{}/{}.md", request.collection, request.key),

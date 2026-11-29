@@ -428,6 +428,9 @@ fn run() -> Result<(), String> {
     if latency.open_p95 >= Duration::from_millis(50) {
         failures.push("warm open p95 must be under 50 ms");
     }
+    if latency.recall_p95 >= Duration::from_millis(15) {
+        failures.push("cached-burst recall p95 must be under 15 ms");
+    }
     if latency.cold_recall_p95 >= Duration::from_millis(15) {
         failures.push("cold-cache recall p95 must be under 15 ms");
     }

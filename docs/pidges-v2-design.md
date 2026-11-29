@@ -570,8 +570,8 @@ Reference run on Windows, 29 November 2026:
   over a stronger collection-scoped folder.
 - Recall@5 +17.1 pp over the disciplined folder and +10.4 pp over the scoped folder; leakage 0;
   one-shot 100%; overlap advice 100% Recall@3 with 0% false positives.
-- Warm open p95 50 ms, at the limit; cold-cache recall p95 18 ms and full rebuild median 334 ms,
-  both above target.
+- Warm open p95 50 ms, at the limit; cached-burst recall p95 24 ms, cold-cache recall p95 18 ms and
+  full rebuild median 334 ms, all above the recall target.
 
 The automated gate therefore fails on cold-cache recall and full rebuild latency, so v2 is not
 declared shipped. The 14-day dogfood period is still outstanding.
