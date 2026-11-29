@@ -2,7 +2,7 @@
 name = "pidges"
 version = "2.0.0-rc.1"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Local shared memory vault MCP server for agents"
 license = "MIT"
 
@@ -13,14 +13,14 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive", "env"] }
-dirs = "6"
+dirs = "7"
 dunce = "1"
-fs4 = "0.13"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+fs4 = "1.1"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

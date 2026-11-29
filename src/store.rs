@@ -7,7 +7,6 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
-use fs4::fs_std::FileExt;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
@@ -1682,7 +1681,9 @@ fn lock_vault<'a>(root: &Path, mutex: &'a Mutex<()>) -> Result<VaultLock<'a>, Pi
         .truncate(false)
         .open(&path)
         .map_err(|error| PidgesError::io("cannot open the vault lock", error))?;
-    file.lock_exclusive()
+    // Fully qualified: `File::lock` is inherent from Rust 1.89 and would otherwise be selected
+    // in place of fs4's implementation.
+    fs4::FileExt::lock(&file)
         .map_err(|error| PidgesError::io("cannot acquire the vault lock", error))?;
     Ok(VaultLock {
         _file: file,
