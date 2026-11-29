@@ -16,7 +16,8 @@ state.
 - Local MCP stdio server, launched by each client with no daemon or external service.
 - `post`, `read`, `wait`, `list`, `get`, `put`, and `delete` tools.
 - Long-poll `wait` across up to 16 `dm`/`ch` destinations with an optional `after` cursor, bounded
-  timeout, cancellation support, and `ping` responsiveness while blocked.
+  timeout, cancellation support, `ping` responsiveness while blocked, and monotonic catch-up when a
+  burst exceeds the page limit.
 - Non-blocking `read` with an `after` cursor in addition to `before` pagination.
 - Expiring `dm/<name>` and `ch/<name>` message streams with a 24-hour default TTL, 120-hour maximum,
   non-destructive newest-first reads, and opaque pagination cursors.

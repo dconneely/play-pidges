@@ -463,6 +463,14 @@ impl Store {
     }
 
     pub fn read(&self, request: ReadRequest) -> Result<ReadResult, PidgesError> {
+        self.read_internal(request, true)
+    }
+
+    fn read_internal(
+        &self,
+        request: ReadRequest,
+        log_errors: bool,
+    ) -> Result<ReadResult, PidgesError> {
         let (root, destination) = names::parse_stream_path(&request.path)?;
         let limit = limits::page_limit(request.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)?;
         if request.before.is_some() && request.after.is_some() {
@@ -503,6 +511,11 @@ impl Store {
         if let Some(after) = &after {
             candidates.retain(|(id, _)| id > after);
         }
+        if after.is_some() {
+            // Catch-up reads return the oldest page so an `after` cursor
+            // advances monotonically without skipping messages.
+            candidates.reverse();
+        }
 
         let mut messages = Vec::new();
         for (id, path) in candidates {
@@ -518,26 +531,53 @@ impl Store {
                     let _ = remove_if_exists(&path);
                 }
                 Err(error) => {
-                    eprintln!(
-                        "pidges: skipping unreadable message {}: {}",
-                        path.display(),
-                        error.message
-                    );
+                    if log_errors {
+                        eprintln!(
+                            "pidges: skipping unreadable message {}: {}",
+                            path.display(),
+                            error.message
+                        );
+                    }
                 }
             }
         }
 
-        let next_cursor = if messages.len() > limit {
+        let more = messages.len() > limit;
+        if more {
             messages.truncate(limit);
+        }
+        let next_cursor = if more {
             messages.last().map(|message| message.id.clone())
         } else {
             None
         };
+        if after.is_some() {
+            messages.reverse();
+        }
 
         Ok(ReadResult {
             messages,
             next_cursor,
         })
+    }
+
+    /// Validates a wait request without blocking. Used before spawning a waiter.
+    pub fn validate_wait(&self, request: &WaitRequest) -> Result<(), PidgesError> {
+        if request.paths.is_empty() || request.paths.len() > MAX_WAIT_PATHS {
+            return Err(PidgesError::invalid_argument(format!(
+                "paths must contain between 1 and {MAX_WAIT_PATHS} destinations"
+            )));
+        }
+        for path in &request.paths {
+            names::parse_stream_path(path)?;
+        }
+        limits::page_limit(request.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)?;
+        limits::wait_timeout(request.timeout_seconds)?;
+        if let Some(after) = &request.after {
+            names::canonical_ulid(after)
+                .map_err(|error| PidgesError::invalid_argument(error.message))?;
+        }
+        Ok(())
     }
 
     /// Long-poll one or more streams until a matching message arrives, the
@@ -547,11 +587,7 @@ impl Store {
         request: WaitRequest,
         cancelled: &AtomicBool,
     ) -> Result<WaitResult, PidgesError> {
-        if request.paths.is_empty() || request.paths.len() > MAX_WAIT_PATHS {
-            return Err(PidgesError::invalid_argument(format!(
-                "paths must contain between 1 and {MAX_WAIT_PATHS} destinations"
-            )));
-        }
+        self.validate_wait(&request)?;
         let mut paths = BTreeSet::new();
         for path in &request.paths {
             let (root, destination) = names::parse_stream_path(path)?;
@@ -581,16 +617,24 @@ impl Store {
 
             let mut messages = Vec::new();
             for path in &paths {
-                let result = self.read(ReadRequest {
-                    path: path.clone(),
-                    limit: Some(limit as u64),
-                    before: None,
-                    after: after.clone(),
-                })?;
+                let result = self.read_internal(
+                    ReadRequest {
+                        path: path.clone(),
+                        limit: Some(limit as u64),
+                        before: None,
+                        after: after.clone(),
+                    },
+                    false,
+                )?;
                 messages.extend(result.messages);
             }
-            messages.sort_by(|left, right| right.id.cmp(&left.id));
-            messages.truncate(limit);
+            if after.is_some() {
+                messages.sort_by(|left, right| left.id.cmp(&right.id));
+                messages.truncate(limit);
+            } else {
+                messages.sort_by(|left, right| right.id.cmp(&left.id));
+                messages.truncate(limit);
+            }
             if !messages.is_empty() {
                 let cursor = messages
                     .iter()
@@ -598,6 +642,9 @@ impl Store {
                     .max()
                     .cloned()
                     .or_else(|| after.clone());
+                if after.is_some() {
+                    messages.reverse();
+                }
                 return Ok(WaitResult {
                     messages,
                     cursor,

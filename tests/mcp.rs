@@ -2,9 +2,10 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{error_code, payload, Server};
 use serde_json::{json, Value};
@@ -1166,6 +1167,156 @@ fn wait_ignores_expired_messages() {
 }
 
 #[test]
+fn after_cursors_catch_up_without_losing_messages() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let base = server.call("post", post_args("ch/burst", "agent", "Base"));
+    std::thread::sleep(Duration::from_millis(2));
+    let mut expected = Vec::new();
+    for index in 0..5 {
+        let message = server.call(
+            "post",
+            post_args("ch/burst", "agent", &format!("Burst {index}")),
+        );
+        expected.push(message["id"].as_str().unwrap().to_string());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    expected.sort();
+
+    let mut seen = Vec::new();
+    let mut after = base["id"].as_str().unwrap().to_string();
+    loop {
+        let page = server.call(
+            "read",
+            json!({"path": "ch/burst", "after": after, "limit": 2}),
+        );
+        let ids = message_ids(&page);
+        if ids.is_empty() {
+            break;
+        }
+        seen.extend(ids);
+        match page["next_cursor"].as_str() {
+            Some(cursor) => after = cursor.to_string(),
+            None => break,
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, expected, "read after cursor lost messages");
+
+    let mut seen = Vec::new();
+    let mut after = base["id"].as_str().unwrap().to_string();
+    loop {
+        let page = server.call(
+            "wait",
+            json!({
+                "paths": ["ch/burst"],
+                "after": after,
+                "limit": 2,
+                "timeout_seconds": 0
+            }),
+        );
+        let ids = message_ids(&page);
+        if ids.is_empty() {
+            break;
+        }
+        seen.extend(ids);
+        match page["cursor"].as_str() {
+            Some(cursor) => after = cursor.to_string(),
+            None => break,
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, expected, "wait after cursor lost messages");
+}
+
+#[test]
+fn wait_rejects_non_object_arguments_as_protocol_error() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    let response = server.request("tools/call", json!({"name": "wait", "arguments": []}));
+    assert_eq!(response["error"]["code"], -32602);
+}
+
+#[test]
+fn wait_has_a_concurrency_cap() {
+    let (_dir, store) = temp_store();
+    let mut server = Server::start(&store);
+    for index in 0..16 {
+        server.send_request(
+            "tools/call",
+            json!({
+                "name": "wait",
+                "arguments": {
+                    "paths": [format!("dm/never-{index}")],
+                    "timeout_seconds": 30
+                }
+            }),
+        );
+    }
+    let id = server.send_request(
+        "tools/call",
+        json!({
+            "name": "wait",
+            "arguments": {"paths": ["dm/overflow"], "timeout_seconds": 30}
+        }),
+    );
+    let response = server.read_until_id(&id);
+    assert_eq!(response["result"]["isError"], true);
+    let error = payload(&response["result"]);
+    assert_eq!(error_code(&error), "invalid_argument");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("too many concurrent waits"));
+}
+
+#[test]
+fn eof_cancels_active_wait_and_exits_cleanly() {
+    let (_dir, store) = temp_store();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pidges"))
+        .arg("--store")
+        .arg(&store)
+        .arg("--no-git")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized","params":{{}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"wait","arguments":{{"paths":["dm/never"],"timeout_seconds":30}}}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "pidges exited with {status}");
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(2) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("pidges did not exit promptly after stdin EOF");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn wait_limit_and_multiple_paths() {
     let (_dir, store) = temp_store();
     let mut server = Server::start(&store);
@@ -1543,6 +1694,8 @@ fn rejects_symlinked_destination() {
     }
 
     let error = server.call_error("read", json!({"path": "dm/evil"}));
+    assert_eq!(error_code(&error), "invalid_path");
+    let error = server.call_error("wait", json!({"paths": ["dm/evil"], "timeout_seconds": 0}));
     assert_eq!(error_code(&error), "invalid_path");
     let listed = server.call("list", json!({"root": "dm"}));
     assert!(

@@ -21,7 +21,7 @@ newest first. Use kb/<name> for collections of persistent, directly addressable 
 create or replace them with put. sent_by is self-asserted and is not authenticated, so do not use it \
 for security decisions. There are no push notifications; poll with read and list, or call wait with \
 an optional after cursor to block briefly for a reply. Reply by posting a \
-normal message whose data includes in_reply_to. Do not store secrets or credentials in the store: deleted content may be retained by future history features.";
+normal message whose data includes in_reply_to. Do not store secrets or credentials in the store: Git history retains deleted content.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +113,7 @@ where
 }
 
 const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ACTIVE_WAITS: usize = 16;
 
 struct Session {
     initialized: bool,
@@ -147,6 +148,7 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
     let writer = Arc::new(Mutex::new(io::stdout()));
     let mut session = Session::new();
     let cancellations: CancellationRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let eof = Arc::new(AtomicBool::new(false));
     let mut frame = Vec::new();
 
     loop {
@@ -158,6 +160,12 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                 .map_err(|error| PidgesError::io("cannot read MCP input", error))?
         };
         if bytes == 0 {
+            eof.store(true, Ordering::SeqCst);
+            if let Ok(registry) = cancellations.lock() {
+                for flag in registry.values() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
             break;
         }
         if frame.len() > MAX_MCP_MESSAGE_BYTES {
@@ -205,26 +213,64 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
             Outcome::Response(response) => write_response(&writer, &response)?,
             Outcome::Wait { id, args } => {
                 let structured = session.supports_structured_content();
+                let request = WaitRequest {
+                    paths: args.paths,
+                    after: args.after,
+                    timeout_seconds: args.timeout_seconds,
+                    limit: args.limit,
+                };
+                if let Err(error) = store.validate_wait(&request) {
+                    write_response(&writer, &ok_response(id, tool_error(&error)))?;
+                    continue;
+                }
                 let key = request_key(&id);
                 let cancel = Arc::new(AtomicBool::new(false));
-                if let Ok(mut registry) = cancellations.lock() {
-                    registry.insert(key.clone(), Arc::clone(&cancel));
+                let mut registry = match cancellations.lock() {
+                    Ok(registry) => registry,
+                    Err(_) => {
+                        write_response(
+                            &writer,
+                            &error_response(id, -32603, "server wait registry is unavailable"),
+                        )?;
+                        continue;
+                    }
+                };
+                let previous = registry.get(&key).cloned();
+                if registry.len() >= MAX_ACTIVE_WAITS && previous.is_none() {
+                    drop(registry);
+                    write_response(
+                        &writer,
+                        &ok_response(
+                            id,
+                            tool_error(&PidgesError::invalid_argument(format!(
+                                "too many concurrent waits; the maximum is {MAX_ACTIVE_WAITS}"
+                            ))),
+                        ),
+                    )?;
+                    continue;
                 }
+                if let Some(previous) = previous {
+                    previous.store(true, Ordering::SeqCst);
+                }
+                registry.insert(key.clone(), Arc::clone(&cancel));
+                drop(registry);
                 let store = Arc::clone(&store);
                 let writer = Arc::clone(&writer);
                 let registry = Arc::clone(&cancellations);
+                let eof = Arc::clone(&eof);
                 std::thread::spawn(move || {
-                    let result = store.wait(
-                        WaitRequest {
-                            paths: args.paths,
-                            after: args.after,
-                            timeout_seconds: args.timeout_seconds,
-                            limit: args.limit,
-                        },
-                        &cancel,
-                    );
+                    let result = store.wait(request, &cancel);
                     if let Ok(mut registry) = registry.lock() {
-                        registry.remove(&key);
+                        let is_current = registry
+                            .get(&key)
+                            .map(|current| Arc::ptr_eq(current, &cancel))
+                            .unwrap_or(false);
+                        if is_current {
+                            registry.remove(&key);
+                        }
+                    }
+                    if eof.load(Ordering::SeqCst) {
+                        return;
                     }
                     let response = match result {
                         Ok(result) => match serde_json::to_value(result) {
@@ -237,17 +283,9 @@ pub fn serve(store: Store) -> Result<(), PidgesError> {
                         },
                         Err(error) => ok_response(id, tool_error(&error)),
                     };
-                    if let Err(error) = write_response(&writer, &response) {
-                        eprintln!("pidges: cannot write wait response: {error}");
-                    }
+                    let _ = write_response(&writer, &response);
                 });
             }
-        }
-    }
-
-    if let Ok(registry) = cancellations.lock() {
-        for flag in registry.values() {
-            flag.store(true, Ordering::SeqCst);
         }
     }
     Ok(())
@@ -368,7 +406,12 @@ fn process_message(store: &Store, session: &mut Session, raw: &str) -> Outcome {
             if is_wait_call(&params) {
                 return match parse_wait_arguments(&params) {
                     Ok(args) => Outcome::Wait { id, args },
-                    Err(error) => Outcome::Response(ok_response(id, tool_error(&error))),
+                    Err(ToolCallError::Protocol(message)) => {
+                        Outcome::Response(error_response(id, -32602, message))
+                    }
+                    Err(ToolCallError::Tool(error)) => {
+                        Outcome::Response(ok_response(id, tool_error(&error)))
+                    }
                 };
             }
             match call_tool(store, session, &params) {
@@ -386,18 +429,21 @@ fn is_wait_call(params: &Value) -> bool {
     params.get("name").and_then(Value::as_str) == Some("wait")
 }
 
-fn parse_wait_arguments(params: &Value) -> Result<WaitArgs, PidgesError> {
+fn parse_wait_arguments(params: &Value) -> Result<WaitArgs, ToolCallError> {
     let arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
-        return Err(PidgesError::invalid_argument(
-            "tools/call arguments must be an object",
+        return Err(ToolCallError::Protocol(
+            "tools/call arguments must be an object".to_string(),
         ));
     }
-    serde_json::from_value(arguments)
-        .map_err(|error| PidgesError::invalid_argument(format!("invalid arguments: {error}")))
+    serde_json::from_value(arguments).map_err(|error| {
+        ToolCallError::Tool(PidgesError::invalid_argument(format!(
+            "invalid arguments: {error}"
+        )))
+    })
 }
 
 fn initialize_result(params: &Value) -> (Value, &'static str) {

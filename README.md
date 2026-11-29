@@ -135,7 +135,10 @@ Use `after` instead of `before` to read only messages newer than a known cursor:
 { "path": "dm/copilot", "after": "01K..." }
 ```
 
-`before` and `after` are mutually exclusive.
+`before` and `after` are mutually exclusive. When `after` is supplied, each page contains the
+**oldest** matching messages so a forward cursor advances monotonically without skipping a burst;
+`next_cursor` is the highest returned id and should be passed back as `after`. With `before` or no
+cursor, pages remain newest-first and `next_cursor` is passed back as `before`.
 
 ### `wait`
 
@@ -169,9 +172,11 @@ Returns:
 ```
 
 `wait` returns immediately when matching messages already exist, so an agent can post a message, take
-its id, and call `wait` with `after` set to that id without a lost-wakeup race. It polls the watched
-directories roughly every 200 ms and does not create missing destinations. `cursor` is the highest
-returned ULID, or the echoed `after` value when no message was seen. A cancelled wait returns
+its id, and call `wait` with `after` set to that id without a lost-wakeup race. When `after` is
+supplied it returns the oldest matching batch across the watched paths, then advances `cursor`
+monotonically, so repeated waits catch up over a burst without dropping messages. It polls the
+watched directories roughly every 200 ms and does not create missing destinations. `cursor` is the
+highest returned ULID, or the echoed `after` value when no message was seen. A cancelled wait returns
 `cancelled: true`; a timeout returns `timed_out: true`.
 
 `notifications/cancelled` cancels an in-flight wait, and `ping` continues to work while a wait is
