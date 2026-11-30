@@ -1,0 +1,6 @@
+# LF everywhere, whatever core.autocrlf says, so a tool that writes LF
+# leaves no phantom change in a Windows working tree.
+* text=auto eol=lf
+
+# Show the enclosing heading in diff hunk headers
+*.md diff=markdown
