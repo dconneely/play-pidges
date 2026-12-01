@@ -1,7 +1,7 @@
 ---
-status: "proposed"
-date: 2026-11-29
-decision-makers:
+status: "accepted"
+date: 2026-12-01
+decision-makers: David Conneely
 ---
 
 # 2. What is pidges responsible for, and what is deliberately outside it?

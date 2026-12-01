@@ -1,7 +1,7 @@
 ---
-status: "proposed"
-date: 2026-11-29
-decision-makers:
+status: "accepted"
+date: 2026-12-01
+decision-makers: David Conneely
 ---
 
 # 9. What does CI verify, and on which platforms?

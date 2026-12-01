@@ -6,19 +6,20 @@ Index of decision records. Only **accepted** records bind.
 
 ## In force
 
-| Record                                                 | Date       | Deciders       | Question                           | Confirmation |
-| ------------------------------------------------------ | ---------- | -------------- | ---------------------------------- | ------------ |
-| [ADR-0001](0001-how-the-documentation-is-organised.md) | 2026-11-29 | David Conneely | How the documentation is organised | -            |
+| Record                                                            | Date       | Deciders       | Question                                                             | Confirmation                                                                                                                                                                          |
+| ----------------------------------------------------------------- | ---------- | -------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ADR-0001](0001-how-the-documentation-is-organised.md)            | 2026-11-29 | David Conneely | How the documentation is organised                                   | -                                                                                                                                                                                     |
+| [ADR-0002](0002-what-is-pidges-responsible-for.md)                | 2026-12-01 | David Conneely | What is pidges responsible for, and what is deliberately outside it? | -                                                                                                                                                                                     |
+| [ADR-0003](0003-does-the-vault-index-repository-documentation.md) | 2026-12-01 | David Conneely | Does the vault index repository documentation?                       | -                                                                                                                                                                                     |
+| [ADR-0004](0004-does-retrieval-use-embeddings.md)                 | 2026-12-01 | David Conneely | Does retrieval use embeddings?                                       | -                                                                                                                                                                                     |
+| [ADR-0005](0005-where-is-canonical-truth.md)                      | 2026-12-01 | David Conneely | Where is canonical truth, and what may be lost?                      | -                                                                                                                                                                                     |
+| [ADR-0006](0006-what-must-pass-before-v2-ships.md)                | 2026-12-01 | David Conneely | What must pass before v2 is called shipped?                          | -                                                                                                                                                                                     |
+| [ADR-0007](0007-how-is-pidges-deployed.md)                        | 2026-12-01 | David Conneely | How is pidges deployed, and when may that change?                    | -                                                                                                                                                                                     |
+| [ADR-0008](0008-which-memory-fields-are-absent.md)                | 2026-12-01 | David Conneely | Which memory fields are deliberately absent?                         | -                                                                                                                                                                                     |
+| [ADR-0009](0009-what-does-ci-verify.md)                           | 2026-12-01 | David Conneely | What does CI verify, and on which platforms?                         | `.github/workflows/ci.yml is the check: a pull request that fails formatting, Clippy, the documentation build, a doc-kit hook or any test on any matrix entry gets a failing status.` |
 
 ## Non-binding
 
-| Record                                                            | Status     | Date       | Question                                                             |
-| ----------------------------------------------------------------- | ---------- | ---------- | -------------------------------------------------------------------- |
-| [ADR-0002](0002-what-is-pidges-responsible-for.md)                | `proposed` | 2026-11-29 | What is pidges responsible for, and what is deliberately outside it? |
-| [ADR-0003](0003-does-the-vault-index-repository-documentation.md) | `proposed` | 2026-11-29 | Does the vault index repository documentation?                       |
-| [ADR-0004](0004-does-retrieval-use-embeddings.md)                 | `proposed` | 2026-11-29 | Does retrieval use embeddings?                                       |
-| [ADR-0005](0005-where-is-canonical-truth.md)                      | `proposed` | 2026-11-29 | Where is canonical truth, and what may be lost?                      |
-| [ADR-0006](0006-what-must-pass-before-v2-ships.md)                | `proposed` | 2026-11-29 | What must pass before v2 is called shipped?                          |
-| [ADR-0007](0007-how-is-pidges-deployed.md)                        | `proposed` | 2026-11-29 | How is pidges deployed, and when may that change?                    |
-| [ADR-0008](0008-which-memory-fields-are-absent.md)                | `proposed` | 2026-11-29 | Which memory fields are deliberately absent?                         |
-| [ADR-0009](0009-what-does-ci-verify.md)                           | `proposed` | 2026-11-29 | What does CI verify, and on which platforms?                         |
+| Record | Status | Date | Question |
+| ------ | ------ | ---- | -------- |
+| _none_ | -      | -    | -        |

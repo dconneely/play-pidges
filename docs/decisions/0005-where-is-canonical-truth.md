@@ -1,7 +1,7 @@
 ---
-status: "proposed"
-date: 2026-11-29
-decision-makers:
+status: "accepted"
+date: 2026-12-01
+decision-makers: David Conneely
 ---
 
 # 5. Where is canonical truth, and what may be lost?

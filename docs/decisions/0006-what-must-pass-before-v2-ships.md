@@ -1,7 +1,7 @@
 ---
-status: "proposed"
-date: 2026-11-29
-decision-makers:
+status: "accepted"
+date: 2026-12-01
+decision-makers: David Conneely
 ---
 
 # 6. What must pass before v2 is called shipped?
