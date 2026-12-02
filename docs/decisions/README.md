@@ -8,6 +8,7 @@ Index of decision records. Only **accepted** records bind.
 
 | Record                                                            | Date       | Deciders       | Question                                                             | Confirmation                                                                                                                                                                          |
 | ----------------------------------------------------------------- | ---------- | -------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ADR-0001](0001-how-the-documentation-is-organised.md)            | 2026-12-02 | David Conneely | How the documentation is organised                                   | `prek run doc-kit-check --all-files` passes, and the owner reviews the map and the ADR set.                                                                                           |
 | [ADR-0002](0002-what-is-pidges-responsible-for.md)                | 2026-12-01 | David Conneely | What is pidges responsible for, and what is deliberately outside it? | -                                                                                                                                                                                     |
 | [ADR-0003](0003-does-the-vault-index-repository-documentation.md) | 2026-12-01 | David Conneely | Does the vault index repository documentation?                       | -                                                                                                                                                                                     |
 | [ADR-0004](0004-does-retrieval-use-embeddings.md)                 | 2026-12-01 | David Conneely | Does retrieval use embeddings?                                       | -                                                                                                                                                                                     |
@@ -16,10 +17,9 @@ Index of decision records. Only **accepted** records bind.
 | [ADR-0007](0007-how-is-pidges-deployed.md)                        | 2026-12-01 | David Conneely | How is pidges deployed, and when may that change?                    | -                                                                                                                                                                                     |
 | [ADR-0008](0008-which-memory-fields-are-absent.md)                | 2026-12-01 | David Conneely | Which memory fields are deliberately absent?                         | -                                                                                                                                                                                     |
 | [ADR-0009](0009-what-does-ci-verify.md)                           | 2026-12-01 | David Conneely | What does CI verify, and on which platforms?                         | `.github/workflows/ci.yml` is the check: a pull request that fails formatting, Clippy, the documentation build, a doc-kit hook or any test on any matrix entry gets a failing status. |
-| [ADR-0010](0010-how-the-documentation-is-organised.md)            | 2026-12-02 | David Conneely | How the documentation is organised                                   | `prek run doc-kit-check --all-files` passes, and the owner reviews the map and the ADR set.                                                                                           |
 
 ## Non-binding
 
-| Record                                                 | Status       | Date       | Question                           |
-| ------------------------------------------------------ | ------------ | ---------- | ---------------------------------- |
-| [ADR-0001](0001-how-the-documentation-is-organised.md) | `deprecated` | 2026-12-02 | How the documentation is organised |
+| Record | Status | Date | Question |
+| ------ | ------ | ---- | -------- |
+| _none_ | -      | -    | -        |

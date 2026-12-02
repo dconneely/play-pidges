@@ -1,5 +1,5 @@
 ---
-status: "deprecated"
+status: "accepted"
 date: 2026-12-02
 decision-makers: David Conneely
 ---
@@ -16,8 +16,7 @@ current behaviour, rejected alternatives, measured results and open decisions in
 agent sessions work in the repository; each is a new reader that inherits the reasoning without
 having seen it made. Nothing says where a new fact belongs, and the same fact has several homes.
 
-The structure comes from doc-kit at v0.14.1. Its decision records, which give the reasons for each
-rule, are at `https://github.com/dconneely/doc-kit/tree/v0.14.1/docs/decisions`.
+The structure comes from doc-kit v0.15.0. Its decision records give the reasons for each rule.
 
 ## Considered Options
 
@@ -45,5 +44,11 @@ Deviations from the kit: none.
 - Good, because prose links to machine-readable contracts rather than restating them.
 - Good, because text, code comments included, states what is true rather than recounting its
   history.
+- Good, because the paths match doc-kit's, so its checker and index generator apply directly.
 - Bad, because the map must name every documentation file, and someone has to keep it so.
 - Bad, because migrating existing documentation proceeds one document at a time, with no end date.
+- Neutral: the decision index is generated, so it must be regenerated when a record changes.
+
+## Confirmation
+
+`prek run doc-kit-check --all-files` passes, and the owner reviews the map and the ADR set.
