@@ -1,6 +1,6 @@
 ---
-status: "accepted"
-date: 2026-11-29
+status: "deprecated"
+date: 2026-12-02
 decision-makers: David Conneely
 ---
 
