@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The project is released under the MIT licence, with the text in `LICENCE`.
+
 ### Changed
 
 - Documentation is organised around a specification, decision records, research notes and a ranked

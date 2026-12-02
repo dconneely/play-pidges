@@ -69,4 +69,4 @@ shortest route to the rest:
 
 ## Licence
 
-MIT.
+MIT. See [`LICENCE`](LICENCE).

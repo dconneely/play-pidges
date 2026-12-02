@@ -40,6 +40,8 @@ repos:
         id: check-pii
         args: &pii-skips
           - --skip-line
+          - 'LICENCE:^Copyright \(c\) [0-9]{4} [A-Z][a-z]+ [A-Z][a-z]+\.$'
+          - --skip-line
           - 'README\.md:local/share/pidges'
           - --skip-line
           # The old v1 README documented the synthetic commit identity and a
