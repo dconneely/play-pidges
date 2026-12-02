@@ -94,14 +94,15 @@ awk '
 	in_confirm && /^## / {
 		in_confirm = 0
 	}
-	# The first paragraph of the Confirmation, its wrapped lines joined.
+	# The first paragraph of the Confirmation, its wrapped lines joined, as written but for escaped
+	# pipes, so its code spans stay code and its prose stays prose.
 	in_confirm && confirm_text != "" && $0 ~ /^[ \t]*$/ {
 		confirm_done = 1
 	}
 	in_confirm && !confirm_done && $0 !~ /^[ \t]*$/ && $0 !~ /^<!--/ && $0 !~ /^{/ {
-		c = $0; gsub(/`/, "", c); gsub(/\|/, "\\|", c); sub(/^[ \t]+/, "", c)
+		c = $0; gsub(/\|/, "\\|", c); sub(/^[ \t]+/, "", c)
 		confirm_text = (confirm_text == "" ? c : confirm_text " " c)
-		confirm = "`" confirm_text "`"
+		confirm = confirm_text
 	}
 	END {
 		flush()

@@ -16,10 +16,10 @@ Index of decision records. Only **accepted** records bind.
 | [ADR-0006](0006-what-must-pass-before-v2-ships.md)                | 2026-12-01 | David Conneely | What must pass before v2 is called shipped?                          | -                                                                                                                                                                                     |
 | [ADR-0007](0007-how-is-pidges-deployed.md)                        | 2026-12-01 | David Conneely | How is pidges deployed, and when may that change?                    | -                                                                                                                                                                                     |
 | [ADR-0008](0008-which-memory-fields-are-absent.md)                | 2026-12-01 | David Conneely | Which memory fields are deliberately absent?                         | -                                                                                                                                                                                     |
-| [ADR-0009](0009-what-does-ci-verify.md)                           | 2026-12-01 | David Conneely | What does CI verify, and on which platforms?                         | `.github/workflows/ci.yml is the check: a pull request that fails formatting, Clippy, the documentation build, a doc-kit hook or any test on any matrix entry gets a failing status.` |
+| [ADR-0009](0009-what-does-ci-verify.md)                           | 2026-12-01 | David Conneely | What does CI verify, and on which platforms?                         | `.github/workflows/ci.yml` is the check: a pull request that fails formatting, Clippy, the documentation build, a doc-kit hook or any test on any matrix entry gets a failing status. |
 
 ## Non-binding
 
-| Record | Status | Date | Question |
-| ------ | ------ | ---- | -------- |
-| _none_ | -      | -    | -        |
+| Record                                                 | Status     | Date       | Question                           |
+| ------------------------------------------------------ | ---------- | ---------- | ---------------------------------- |
+| [ADR-0010](0010-how-the-documentation-is-organised.md) | `proposed` | 2026-12-02 | How the documentation is organised |

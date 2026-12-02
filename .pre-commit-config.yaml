@@ -25,10 +25,10 @@ repos:
   # committer's Git config and OS, so CI skips it and scans Gitleaks' full
   # history instead. check-pii-files and check-pii-history are manual; run
   # them before publishing. The skips allow only the lines where a platform
-  # path placeholder, a functional Git address, the owner's project handle or
-  # the owner's name in the decisions index must appear.
+  # path placeholder, a functional Git address or the owner's project handle
+  # must appear. Hooks v0.4.0 skip the decisions index itself.
   - repo: https://github.com/dconneely/hooks
-    rev: e448c9d8157c882c76c152deecb4bdf5007a58b6 # frozen: v0.3.1
+    rev: 90f15f65c8512bd171b175e109eb4f1cf1fba558 # frozen: v0.4.0
     hooks:
       - id: lint-commit-msg
       - id: format-markdown
@@ -65,8 +65,6 @@ repos:
           - 'bench/corpus\.jsonl:ghcr\.io/[a-z]+/'
           - --skip-line
           - 'docs/decisions/[^/]+\.md:github\.com/[a-z]+/doc-kit([^a-z-]|$)'
-          - --skip-line
-          - 'docs/decisions/README\.md:^\| \[ADR-[0-9]{4}\]'
       - <<: *check-pii
         id: check-pii-msg
       - <<: *check-pii
@@ -76,7 +74,7 @@ repos:
 
   # doc-kit's checks, pinned to the release the decision record names.
   - repo: https://github.com/dconneely/doc-kit
-    rev: a07f55d04547967247a67b8bd2d4328066ff5305 # frozen: v0.14.1
+    rev: 535649c6bb7c26670e215d910f1f99ba2999efb1 # frozen: v0.15.0
     hooks:
       - id: doc-kit-check
       - id: lowercase-adr-status
