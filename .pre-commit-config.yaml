@@ -76,7 +76,7 @@ repos:
 
   # doc-kit's checks, pinned to the release the decision record names.
   - repo: https://github.com/dconneely/doc-kit
-    rev: 535649c6bb7c26670e215d910f1f99ba2999efb1 # frozen: v0.15.0
+    rev: d27ccc8c27eff1db2d8e3ec04c6e348da4451402 # frozen: v0.17.0
     hooks:
       - id: doc-kit-check
       - id: lowercase-adr-status

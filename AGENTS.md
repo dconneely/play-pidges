@@ -18,6 +18,7 @@ Before you edit:
   any word of an accepted record, a path included, means reopening it.** This is absolute.
 - On accepting, set `decision-makers` and `date`, then commit. Undo a rejected change to a reopened
   record by restoring its accepted version.
+- Cite records as `ADR-NNNN`, and fix every citation a change makes untrue in the same commit.
 - After creating or changing a record, run `sh tools/doc-kit-index-decisions.sh` to regenerate the
   decisions index, if kept.
 - Delete finished plan entries; don't mark them done.

@@ -1,6 +1,6 @@
 ---
 status: "accepted"
-date: 2026-12-02
+date: 2026-12-13
 decision-makers: David Conneely
 ---
 
@@ -16,7 +16,7 @@ current behaviour, rejected alternatives, measured results and open decisions in
 agent sessions work in the repository; each is a new reader that inherits the reasoning without
 having seen it made. Nothing says where a new fact belongs, and the same fact has several homes.
 
-The structure comes from doc-kit v0.15.0. Its decision records give the reasons for each rule.
+The structure comes from doc-kit v0.17.0. Its decision records give the reasons for each rule.
 
 ## Considered Options
 
