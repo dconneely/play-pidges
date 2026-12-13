@@ -25,9 +25,11 @@ automated benchmark gate therefore fails, so v2 is not declared shipped.
 - Latency: warm open p95 **50 ms**, cached-burst recall p95 **24 ms**, cold-cache recall p95 **18
   ms**, full rebuild median **334 ms**. Zero Git spawns during recall **true**.
 
-The ranking, leakage, one-shot and overlap criteria pass. All four latency checks fail, and the
-14-day dogfood gate has not run. See [`../testing.md`](../testing.md) for the gate definitions and
-ADR-0006 for why a failed gate withholds the release.
+The ranking, leakage, one-shot and overlap criteria pass. All four latency checks fail. The real-use
+trial that replaced the 14-day dogfood gate is in
+[research note 0002](0002-did-real-use-show-pidges-was-worth-having.md). See
+[`../testing.md`](../testing.md) for the gate definitions and ADR-0006 for why a failed gate
+withholds the release.
 
 ## Evidence
 
@@ -50,7 +52,4 @@ ADR-0006 for why a failed gate withholds the release.
 
 - Does the ranking advantage hold on real memories and real agent queries, rather than the synthetic
   corpus?
-- Does the 14-day dogfood period show that agents call `recall` and that it helps?
-- Are the cold-cache recall and rebuild targets the right constraints for this workload, or should
-  they be relaxed with evidence?
 - Is a collection-scoped `rg` a fair comparator for the way agents actually search a repository?

@@ -21,6 +21,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The portable skill's Windows setup examples use placeholder paths instead of a machine-specific
   user directory.
 
+### Deprecated
+
+- The project is archived after a real-use trial showed that a shared memory vault had very limited
+  value. There will be no further development or releases, and `2.0.0-rc.1` is the last version.
+
 ## 2.0.0-rc.1 - 2026-11-29
 
 A clean redesign from a messaging and knowledge-base server into a shared memory vault. There is no

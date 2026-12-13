@@ -27,8 +27,9 @@ Two kinds of entry, and the distinction matters:
 - **Actual:** all four latency checks fail: warm open is at the 50 ms limit, cached-burst and
   cold-cache recall are above 15 ms p95, and full rebuild is above 300 ms. The benchmark exits
   non-zero; the measured values are in research note 0001.
-- **Why:** `2.0.0-rc.1` keeps the local MVP and defers optimisation until the dogfood workload shows
-  which latency matters. The release is withheld rather than the targets being declared met.
+- **Why:** `2.0.0-rc.1` kept the local MVP and deferred optimisation until a real workload showed
+  which latency mattered. The project was archived before that, so the release was withheld rather
+  than the targets being declared met.
 - **Pinned by:** no passing test. The benchmark gate asserts the targets and fails them.
 - **Expires when:** the code is optimised, or the targets are relaxed with evidence.
 

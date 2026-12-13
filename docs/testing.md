@@ -41,8 +41,9 @@ see belongs in `tests/mcp.rs`; a race belongs in `tests/concurrency.rs`.
 ## What is deliberately not covered
 
 - **The 14-day dogfood period across at least two agent harnesses.** It cannot be automated, and it
-  is the final release gate. What would change the answer: a harness that can drive real agent
-  sessions and measure whether recall is called and useful.
+  is the final release gate. A shorter trial was run by hand and ended the project; research note
+  0002 records it. What would change the answer: a harness that can drive real agent sessions and
+  measure whether recall is called and useful.
 - **Platforms outside the CI matrix.** The suite runs on Linux, macOS and Windows. 32-bit targets,
   BSD, Cygwin and non-x86 architectures are untested; the risk is platform-specific path, lock and
   rename behaviour.
@@ -122,6 +123,8 @@ R-Precision and Recall@5 are the ranking gates. Standard P@5, nDCG@5 and MRR are
 diagnostics: P@5 is not a gate because exact-identifier queries can have fewer than five relevant
 memories, which caps the best possible score below the required delta.
 
-The measured results and the current gate status are in
-[`docs/research/0001-does-pidges-beat-rg.md`](research/0001-does-pidges-beat-rg.md). The benchmark
-gate's rationale, and what a failure means for a release, is ADR-0006.
+The measured results are in
+[`docs/research/0001-does-pidges-beat-rg.md`](research/0001-does-pidges-beat-rg.md), and the
+real-use trial in
+[`docs/research/0002-did-real-use-show-pidges-was-worth-having.md`](research/0002-did-real-use-show-pidges-was-worth-having.md).
+The benchmark gate's rationale, and what a failure means for a release, is ADR-0006.

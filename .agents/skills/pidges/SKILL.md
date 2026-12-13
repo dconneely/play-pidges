@@ -5,6 +5,9 @@ description: Use pidges, the local shared memory vault MCP server, to recall dur
 
 # pidges shared memory
 
+`pidges` is archived and no longer developed. This skill is kept as a record of how it was used.
+Follow it only where the pidges MCP tools are actually available.
+
 `pidges` is a local MCP server that gives every agent on this machine one durable memory vault. It
 is not a message bus, task board or live coordination service; use Herdr for that.
 
